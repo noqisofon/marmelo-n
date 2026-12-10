@@ -45,6 +45,7 @@ RUN
 - 後期版の構文（Applesoft にはない。GW-BASIC 風）:
   - `IF … THEN 文|行 ELSE 文|行`。どちら側も行末か次の `ELSE` まで続く。`ELSE` はいちばん近い、まだ `ELSE` のない `IF` と組になるので `IF A THEN … ELSE IF B THEN … ELSE …` と書ける。`ELSE` の前の `:` はあってもなくてもいい
   - `WHILE 条件` … `WEND`。何行にまたがってもよく、入れ子にもできる。条件が偽なら対応する `WEND` の次へ飛ぶ。`?WHILE WITHOUT WEND` `?WEND WITHOUT WHILE`
+  - `WHILE` と `WEND` の組は `IF` の中かどうかを見ずに数えるので、`IF … THEN WEND` のように `IF` の中に `WEND` を書かないでください（後ろの `WEND` が組を見つけられず `?WEND WITHOUT WHILE` になる）。ループを途中で次に進めたいときは `GOTO` で最後の `WEND` へ飛びます
 - `Ctrl-C` で実行を止める（`BREAK IN 10`）
 - エラーは Applesoft 風（`?SYNTAX ERROR IN 20` など）
 
