@@ -30,6 +30,9 @@
 //   { type: 'DATA', items: [{ text, quoted }] } { type: 'READ', targets } { type: 'RESTORE' }
 //   { type: 'HOME' } { type: 'GET', target }     target は { name, subs }
 //   { type: 'CATALOG' } { type: 'LOAD', file }
+//   { type: 'TEXT' } { type: 'HGR' } { type: 'HCOLOR', expr }
+//   { type: 'HPLOT', from, to }                  from は { x, y } か null（HPLOT TO …）、to は [{ x, y }]
+//   { type: 'SHOW', layers }                     layers はレイヤーの名前の配列（'HGR' 'TEXT'）
 //
 // 式の形:
 //   { k: 'num', v } { k: 'str', v } { k: 'var', name }
@@ -269,6 +272,20 @@
       case 'GET':
         stmts.push({ type: 'GET', target: this.parseTarget() });
         return;
+      case 'TEXT':
+      case 'HGR':
+        stmts.push({ type: t.value });
+        return;
+      case 'HCOLOR':
+        this.expect('op', '=');
+        stmts.push({ type: 'HCOLOR', expr: this.parseExpr() });
+        return;
+      case 'HPLOT':
+        stmts.push(this.parseHplot());
+        return;
+      case 'SHOW':
+        stmts.push(this.parseShow());
+        return;
     }
     throw new BasicError('SYNTAX');
   };
@@ -437,6 +454,35 @@
     var targets = [this.parseTarget()];
     while (this.accept('op', ',')) targets.push(this.parseTarget());
     return { type: 'INPUT', prompt: prompt, targets: targets };
+  };
+
+  // HPLOT x,y / HPLOT x,y TO x,y TO … / HPLOT TO x,y TO …
+  Parser.prototype.parseHplot = function () {
+    var from = null;
+    if (!this.is('kw', 'TO')) from = this.parsePoint();
+    var to = [];
+    while (this.accept('kw', 'TO')) to.push(this.parsePoint());
+    if (!from && to.length === 0) throw new BasicError('SYNTAX');
+    return { type: 'HPLOT', from: from, to: to };
+  };
+
+  Parser.prototype.parsePoint = function () {
+    var x = this.parseExpr();
+    this.expect('op', ',');
+    return { x: x, y: this.parseExpr() };
+  };
+
+  // SHOW HGR,TEXT: 重ねて出すレイヤーを並べる。GR は描けるようになったらここに足す。
+  var SHOW_LAYERS = { HGR: true, TEXT: true };
+
+  Parser.prototype.parseShow = function () {
+    var layers = [];
+    do {
+      var t = this.next();
+      if (t.type !== 'kw' || !SHOW_LAYERS[t.value]) throw new BasicError('SYNTAX');
+      layers.push(t.value);
+    } while (this.accept('op', ','));
+    return { type: 'SHOW', layers: layers };
   };
 
   // LIST / LIST 10 / LIST 10-50 / LIST 10- / LIST -50（',' も可）

@@ -17,7 +17,35 @@ body {
   background: #000;
 }
 
+/* レイヤーは奥から HGR（canvas）→ TEXT（pre）。TEXT の背景は透明。 */
+#display {
+  position: relative;
+}
+
+#hgr {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  display: none;
+}
+
+#display.show-hgr #hgr {
+  display: block;
+}
+
+/* 混合モード: HGR は上 20 行ぶんだけ、下 4 行はテキスト */
+#display.mixed #hgr {
+  clip-path: inset(0 0 calc(100% * 4 / 24) 0);
+}
+
+#display.hide-text #screen {
+  visibility: hidden;
+}
+
 #screen {
+  position: relative;
   margin: 0;
   width: 40ch;
   height: 24em;
