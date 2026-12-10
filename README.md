@@ -30,6 +30,7 @@ RUN
 - 式: `+ - * / ^`、`= <> < > <= >=`、`AND OR NOT`、数値変数 `A`、文字列変数 `A$`
 - 配列: `DIM A(N)` で添字 0〜N。DIM しないで使うと各次元 0〜10 で自動的にできる。何次元でも可。`A` と `A(1)` は別物
 - 関数: `RND(x)` `INT(x)` `ABS(x)`
+- 文字列関数: `LEN(s$)` `LEFT$(s$,n)` `RIGHT$(s$,n)` `MID$(s$,i[,n])` `STR$(x)` `VAL(s$)` `CHR$(n)` `ASC(s$)`。文字列は 255 文字まで（超えると `?STRING TOO LONG`）。`PRINT CHR$(7)` でベルが鳴る
 - `Ctrl-C` で実行を止める（`BREAK IN 10`）
 - エラーは Applesoft 風（`?SYNTAX ERROR IN 20` など）
 

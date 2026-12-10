@@ -34,6 +34,14 @@
     tone(ac, 1500, t + 0.08, 0.10); // ポッ
   }
 
+  // PRINT CHR$(7) のベル。
+  function bell() {
+    var ac = audioContext();
+    if (!ac) return;
+    if (ac.state === 'suspended') ac.resume();
+    tone(ac, 1000, ac.currentTime + 0.02, 0.1);
+  }
+
   root.Marmelo = root.Marmelo || {};
-  root.Marmelo.Beep = { bootBeep: bootBeep };
+  root.Marmelo.Beep = { bootBeep: bootBeep, bell: bell };
 })(this);
