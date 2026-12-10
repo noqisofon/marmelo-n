@@ -559,3 +559,7 @@ test('LIST shows ON as typed', () => {
   const { out } = session(['10 ON X GOSUB 100,200', 'LIST']);
   assert.match(out, /LIST\n10 ON X GOSUB 100,200\n/);
 });
+
+test('names that start with ON are still variables', () => {
+  assert.strictEqual(run(['10 ONE=2: ON ONE GOTO 100,200'].concat(ON_TARGETS)), 'B\n');
+});
