@@ -1,12 +1,12 @@
-// ディスク（CATALOG / LOAD / RUN 名前）と、収録ソフトの金太郎飴探偵
+// ディスク（CATALOG / LOAD / RUN 名前）と、収録ソフトのエドワード・クレイの事件簿
 const test = require('node:test');
 const assert = require('node:assert');
 const { session } = require('./helpers.js');
 const Disk = require('../js/disk.js');
-require('../disk/kintaro.js');
+require('../disk/clay.js');
 const Parser = require('../js/basic/parser.js');
 
-const EPISODES = ['KINTARO1', 'KINTARO2', 'KINTARO3'];
+const EPISODES = ['CLAY1', 'CLAY2', 'CLAY3'];
 
 // ---- ディスクの命令 ----
 
@@ -17,11 +17,11 @@ test('CATALOG lists the programs on the disk', () => {
 });
 
 test('LOAD replaces the program and RUN name loads and runs it', () => {
-  const { out, machine } = session(['10 PRINT "OLD"', 'LOAD KINTARO1', 'LIST 10-30'], { disk: Disk });
-  assert.match(out, /LIST 10-30\n10 REM \*\*\* KINTAROU AME TANTEI \*\*\*\n20 REM/);
+  const { out, machine } = session(['10 PRINT "OLD"', 'LOAD CLAY1', 'LIST 10-30'], { disk: Disk });
+  assert.match(out, /LIST 10-30\n10 REM \*\*\* THE CASEBOOK OF EDWARD CLAY \*\*\*\n20 REM/);
   assert.strictEqual(machine.state, 'ready');
-  const r = session(['RUN "kintaro2"'], { disk: Disk, keys: ['X'] });
-  assert.match(r.out, /DAI 2 WA: GOUKA KYAKUSEN NO SATSUJIN/);
+  const r = session(['RUN "clay2"'], { disk: Disk, keys: ['X'] });
+  assert.match(r.out, /CASE 2: MURDER ON THE CRUISE SHIP/);
 });
 
 test('a missing file is FILE NOT FOUND and keeps the program', () => {
@@ -41,47 +41,93 @@ test('without a disk, disk commands are I/O ERROR', () => {
   assert.strictEqual(out, 'CATALOG\nI/O ERROR\n');
 });
 
-// ---- 金太郎飴探偵 ----
+// ---- エドワード・クレイの事件簿 ----
 
-// 1 話遊ぶ。keys は GET に渡すキーの並び。
-const play = (name, keys) => session(['RUN ' + name], { disk: Disk, keys: keys.split(''), maxSteps: 1000000 });
+// 1 話遊ぶ。commands は打つコマンド（INPUT）、GET のキー待ち（タイトル・導入・解決）は何か押す。
+const play = (name, commands) => session(['RUN ' + name], {
+  disk: Disk, inputs: commands, keys: ['X', 'X', 'X'], maxSteps: 1000000
+});
 
-// タイトル → 導入 → 現場で調べて聞く → 2 へ移って調べて聞く → 3 へ移って調べて聞く → 推理で 2 番 → 解決
-const SOLVE = 'xx' + '32' + '4232' + '4332' + '52' + 'x';
+// 話ごとの [物, 人] × 3 か所と、犯人
+const CASES = {
+  CLAY1: { places: ['STUDY', 'KITCHEN', 'BEDROOM'], things: ['TEA', 'BIN', 'DIARY'], people: ['INSPECTOR', 'PIERRE', 'VIOLET'], culprit: 'PIERRE' },
+  CLAY2: { places: ['CABIN', 'BAR', 'BRIDGE'], things: ['GLASS', 'BIN', 'LOGBOOK'], people: ['INSPECTOR', 'MORGAN', 'FLINT'], culprit: 'MORGAN' },
+  CLAY3: { places: ['ANNEX', 'KITCHEN', 'OFFICE'], things: ['FLASK', 'BIN', 'LEDGER'], people: ['INSPECTOR', 'HANAKO', 'YAMADA'], culprit: 'HANAKO' }
+};
+
+// 3 か所で調べて話を聞き、犯人を名指しする
+const solve = (c) => [0, 1, 2].flatMap((i) => [
+  ...(i > 0 ? ['GO ' + c.places[i]] : []), 'SEARCH ' + c.things[i], 'TALK ' + c.people[i]
+]).concat(['ACCUSE ' + c.culprit]);
 
 for (const name of EPISODES) {
   test(name + ' can be solved', () => {
-    const { out, machine } = play(name, SOLVE);
-    assert.match(out, /SHOUKO WO TE NI IRETA! \(6\/6\)/);
-    assert.match(out, /KOUSHITE JIKEN WA KAIKETSU SHITA\.\n/);
-    assert.match(out, /-- KAN --\n$/);
+    const { out, machine } = play(name, solve(CASES[name]));
+    assert.match(out, /NEW EVIDENCE! \(6\/6\)/);
+    assert.match(out, /CASE CLOSED\.\n/);
+    assert.match(out, /-- THE END --\n$/);
     assert.strictEqual(machine.state, 'ready');
   });
 }
 
-test('accusing the culprit without enough clues is not enough', () => {
-  const { out, machine } = play('KINTARO1', 'xx' + '52');
-  assert.match(out, /KOKKU: SHOUKO WA ARU N DESU KA\?\n\.\.\.MADA SHOUKO GA TARINAI\./);
-  assert.strictEqual(machine.state, 'key');
+test('the title shows the series and the agency', () => {
+  const { out } = play('CLAY1', []);
+  assert.match(out, /THE CASEBOOK OF EDWARD CLAY\n/);
+  assert.match(out, /CASE 1: MURDER AT BAKERY MANSION\n/);
+  assert.match(out, /PINKTON DETECTIVE AGENCY\n/);
 });
 
-test('three wrong accusations end the game', () => {
-  const { out, machine } = play('KINTARO1', 'xx' + '51' + '53' + '51');
-  assert.match(out, /\(ATO 2 KAI MACHIGAETARA KUBI\)/);
+test('nouns may be abbreviated and TO / THE are skipped', () => {
+  const { out } = play('CLAY1', ['X TEA', 'GO TO THE KIT', 'ASK PI']);
+  assert.match(out, /\[ KITCHEN \]/);
+  assert.match(out, /PIERRE:\nME\? I KNOW NOTHING\. I BAKE BREAD\./);
+});
+
+test('talking after searching gives the second clue', () => {
+  const { out } = play('CLAY1', ['TALK', 'SEARCH TEA', 'TALK INSPECTOR']);
+  assert.match(out, /INSPECTOR:\nTHE COOK, PIERRE, FOUND HIM AT TEN/);
+  assert.match(out, /PIERRE MADE THAT TEA HIMSELF, CLAY\.\n\*\* NEW EVIDENCE! \(2\/6\) \*\*/);
+});
+
+test('unknown verbs and nouns get a reply', () => {
+  const { out } = play('CLAY1', ['DANCE', 'GO MOON', 'GO STUDY', 'SEARCH DESK', 'TALK VIOLET', 'ACCUSE NOBODY', 'SEARCH']);
+  for (const msg of ["I DON'T UNDERSTAND THAT.", 'NO SUCH PLACE.', "YOU'RE ALREADY HERE.",
+    'NOTHING UNUSUAL ABOUT THAT.', "THEY'RE NOT HERE.", "WHO'S THAT?", 'SEARCH WHAT?']) {
+    assert.ok(out.includes(msg + '\n'), msg);
+  }
+});
+
+test('accusing the culprit without enough evidence is not enough', () => {
+  const { out, machine } = play('CLAY1', ['ACCUSE PIERRE']);
+  assert.match(out, /PIERRE: AND WHERE IS YOUR PROOF\?\n\.\.\.YOU NEED MORE EVIDENCE\./);
+  assert.strictEqual(machine.state, 'input');
+});
+
+test('three wrong accusations get you fired', () => {
+  const { out, machine } = play('CLAY1', ['ACCUSE HIGGINS', 'ACCUSE VIOLET', 'ACCUSE HIGGINS']);
+  assert.match(out, /\(MISTAKES: 2\/3\)/);
+  assert.match(out, /THE CHIEF SAYS YOU'RE FIRED\./);
   assert.match(out, /GAME OVER\n$/);
   assert.strictEqual(machine.state, 'ready');
 });
 
-test('other keys at the menu do nothing', () => {
-  const { out, machine } = play('KINTARO1', 'xx' + 'Q9\r' + '4x');
-  assert.match(out, /YAPPARI YAMETOKU\./);
-  assert.strictEqual(machine.state, 'key');
+test('Marie-Sierra calls every five turns, and once you have enough evidence', () => {
+  const { out } = play('CLAY1', ['LOOK', 'LOOK', 'LOOK', 'LOOK', 'LOOK']);
+  assert.match(out, /RING RING!\nMARIE-SIERRA \(ON THE PHONE\):\nCLAY\? MARIE-SIERRA\. YOUR EXPENSE/);
+  const r = play('CLAY1', ['SEARCH TEA', 'TALK', 'GO KITCHEN', 'SEARCH BIN', 'TALK']);
+  assert.match(r.out, /BY MY COUNT YOU HAVE ENOUGH EVIDENCE\./);
+});
+
+test('HELP lists the commands and does not use up a turn', () => {
+  const { out } = play('CLAY1', ['HELP', 'HELP', 'HELP', 'HELP', 'HELP']);
+  assert.match(out, /TYPE A VERB AND A NOUN:/);
+  assert.doesNotMatch(out, /RING RING/);
 });
 
 // 金太郎飴なので、エンジンは全話まったく同じ。違うのはシナリオ（行 5000〜）だけ。
 test('every episode shares the same engine', () => {
   const engine = (name) => Disk.read(name).filter((l) => Number(l.split(' ')[0]) < 5000).join('\n');
-  for (const name of EPISODES) assert.strictEqual(engine(name), engine('KINTARO1'));
+  for (const name of EPISODES) assert.strictEqual(engine(name), engine('CLAY1'));
 });
 
 test('every line fits Applesoft (239 chars) and every text line fits the 40-column screen', () => {

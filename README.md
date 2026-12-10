@@ -15,14 +15,14 @@ Apple II のエミュレーターのようなそうじゃないようななに�
 
 DISK VOLUME 254
 
- A 019 KINTARO1
- A 020 KINTARO2
- A 020 KINTARO3
+ A 030 CLAY1
+ A 030 CLAY2
+ A 030 CLAY3
 
-]RUN KINTARO1
+]RUN CLAY1
 ```
 
-- **金太郎飴探偵**（`KINTARO1`〜`KINTARO3`）: どこを切っても同じ顔の探偵 ADV。番号キーでコマンドを選び、証拠を集めて犯人を当てます。3 回まちがえるとクビ。エンジンは全話共通で、話ごとに違うのは `DATA` に書いたシナリオだけ（`disk/kintaro.js`）。新しい話は `episode('KINTARO4', ...)` を 1 つ足せばできます
+- **エドワード・クレイの事件簿**（`CLAY1`〜`CLAY3`）: 大手探偵局の末端調査員エドワード・クレイの探偵 ADV。`SEARCH TEA` `TALK PIERRE` `GO KITCHEN` `ACCUSE PIERRE` のように動詞と名詞を打って進めます（名詞は頭の 2 文字以上でいい。`HELP` で一覧）。証拠を集めて犯人を当てれば解決、3 回まちがえるとクビ。ときどき事務員のマリー＝シエラ・ウィリアムズから書類の催促の電話がかかってきます。どこを切っても同じ顔の金太郎飴シリーズで、エンジンは全話共通、話ごとに違うのは `DATA` に書いたシナリオだけ（`disk/clay.js`）。新しい話は `episode('CLAY4', ...)` を 1 つ足せばできます
 
 収録ソフトは `disk/` の下の JS ファイルが `Marmelo.Disk.add(名前, 行の配列)` で登録し、`index.html` で読み込みます。
 

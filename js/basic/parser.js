@@ -273,7 +273,7 @@
     throw new BasicError('SYNTAX');
   };
 
-  // ディスクのファイル名: KINTARO1 か "KINTARO1"。大文字で返す。
+  // ディスクのファイル名: CLAY1 か "CLAY1"。大文字で返す。
   Parser.prototype.parseFileName = function () {
     var t = this.is('str') ? this.next() : this.expect('id');
     var name = t.value.trim().toUpperCase();
