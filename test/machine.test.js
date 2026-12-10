@@ -478,3 +478,13 @@ test('a small program with GOSUB and arrays', () => {
   ];
   assert.strictEqual(run(program, { random: () => 0.5 }), 'TOTAL 16\n');
 });
+
+test('function names cannot be DIMmed', () => {
+  assert.strictEqual(direct('DIM INT(5)'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('DIM A(1),RND(2): PRINT A(1)'), '?SYNTAX ERROR\n');
+});
+
+test('INPUT into a function name fails before asking', () => {
+  assert.strictEqual(run(['10 INPUT INT(1)'], { inputs: ['5'] }), '?SYNTAX ERROR IN 10\n');
+  assert.strictEqual(run(['10 LET INT(1)=5']), '?SYNTAX ERROR IN 10\n');
+});

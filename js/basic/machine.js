@@ -18,8 +18,8 @@
   var TAB_WIDTH = 16;
   var DIRECT = -1; // pc.line がこれなら直接モードの文を実行中
 
-  // GOSUB の入れ子の上限。本物の Applesoft はスタックが小さく 25 段ほどで ?OUT OF MEMORY になるが、
-  // Marmelo は少し余裕をもたせる（本物で動くプログラムはそのまま動く）。
+  // GOSUB の入れ子の上限。本物の Applesoft はスタックが小さく、深く入れ子にすると ?OUT OF MEMORY になる。
+  // Marmelo は大きめに余裕をもたせる（本物で動くプログラムはそのまま動く）。
   var MAX_GOSUB_DEPTH = 1000;
   // 配列の要素数の合計の上限。超えると ?OUT OF MEMORY。
   var MAX_ARRAY_ELEMENTS = 1000000;
@@ -300,6 +300,7 @@
     DIM: function (s) {
       for (var i = 0; i < s.arrays.length; i++) {
         var a = s.arrays[i];
+        checkArrayName(a.name);
         if (Object.prototype.hasOwnProperty.call(this.arrays, a.name)) throw new BasicError("REDIM'D ARRAY");
         var dims = [];
         for (var j = 0; j < a.dims.length; j++) dims.push(this.evaluateSubscript(a.dims[j]) + 1);
@@ -342,6 +343,10 @@
 
     INPUT: function (s) {
       if (this.pc.line === DIRECT) throw new BasicError('ILLEGAL DIRECT');
+      // INPUT INT(1) のような代入先は、入力させる前にはじく
+      for (var i = 0; i < s.targets.length; i++) {
+        if (s.targets[i].subs) checkArrayName(s.targets[i].name);
+      }
       this.inputRequest = { prompt: s.prompt, targets: s.targets, values: [] };
       this.promptForInput(s.prompt !== null ? s.prompt : '?');
     },
@@ -454,13 +459,19 @@
       this.assign(target.name, value);
       return;
     }
-    if (FUNCTIONS[target.name]) throw new BasicError('SYNTAX'); // INT(1)=5 など
+    checkArrayName(target.name); // INT(1)=5 など
     if (isStringName(target.name) !== (typeof value === 'string')) throw new BasicError('TYPE MISMATCH');
     var ref = this.elementRef(target.name, target.subs);
     ref.array.data[ref.index] = value;
   };
 
   // ---- 配列 ----
+
+  // 関数の名前は配列として DIM したり代入したりできない（DIM INT(5)、INT(1)=5、INPUT INT(1)）。
+  // parser は関数表を知らないので、ここで実行時に調べる。
+  function checkArrayName(name) {
+    if (Object.prototype.hasOwnProperty.call(FUNCTIONS, name)) throw new BasicError('SYNTAX');
+  }
 
   Machine.prototype.createArray = function (name, dims) {
     var size = 1;
