@@ -13,7 +13,8 @@
 
   var KEYWORDS = [
     'PRINT', 'LET', 'IF', 'THEN', 'GOTO', 'FOR', 'TO', 'STEP', 'NEXT',
-    'INPUT', 'END', 'REM', 'LIST', 'RUN', 'NEW', 'AND', 'OR', 'NOT'
+    'INPUT', 'END', 'REM', 'LIST', 'RUN', 'NEW', 'AND', 'OR', 'NOT',
+    'GOSUB', 'RETURN', 'DIM'
   ];
   var KEYWORD_SET = {};
   KEYWORDS.forEach(function (k) { KEYWORD_SET[k] = true; });
