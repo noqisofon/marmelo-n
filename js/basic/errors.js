@@ -10,9 +10,10 @@
   'use strict';
 
   // kind は "SYNTAX" や "UNDEF'D STATEMENT" のような、"?" と " ERROR" を除いた部分。
-  function BasicError(kind) {
+  // message を渡すとその文をそのまま出す（DOS のエラーは "FILE NOT FOUND" のように ? も ERROR も付かない）。
+  function BasicError(kind, message) {
     this.kind = kind;
-    this.message = '?' + kind + ' ERROR';
+    this.message = message !== undefined ? message : '?' + kind + ' ERROR';
   }
   BasicError.prototype = Object.create(Error.prototype);
   BasicError.prototype.constructor = BasicError;

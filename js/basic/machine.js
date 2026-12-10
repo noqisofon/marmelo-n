@@ -1,7 +1,9 @@
 // Marmelo BASIC の実行機械。
 //
 // 画面やキーボードは持たず、出力は options.write(text) に渡すだけ。
-// 状態は 'ready'（プロンプト待ち）・'running'（実行中）・'input'（INPUT 待ち）の 3 つ。
+// 状態は 'ready'（プロンプト待ち）・'running'（実行中）・'input'（INPUT 待ち）・'key'（GET の 1 キー待ち）の 4 つ。
+// 'key' のときはホストが押されたキーを 1 文字ずつ key(ch) で渡す。
+// options.home() は HOME で画面を消すとき、options.disk はディスク（CATALOG / LOAD / RUN 名前）。
 // ホストは enter(line) で 1 行渡し、state が 'running' の間 step(n) を呼び続ける。
 // こうしておくと、無限ループでもブラウザが固まらず、INPUT で止まることもできる。
 (function (root, factory) {
@@ -67,6 +69,8 @@
     options = options || {};
     this.write = options.write || function () {};
     this.bell = options.bell || function () {};
+    this.home = options.home || function () {};
+    this.disk = options.disk || null;
     this.seedRandom(options.seed !== undefined ? options.seed : Math.floor(Math.random() * 4294967296));
     if (options.random) this.random = options.random;
 
@@ -76,6 +80,7 @@
     this.wendMatches = {}; // "行の位置:文の位置" -> 組になる WHILE の位置。行を書き換えたら作り直す
     this.blockMatches = {}; // "種類:行の位置:文の位置" -> ブロック IF の飛び先。行を書き換えたら作り直す
     this.subTable = null;  // SUB の一覧。必要になったら作る。行を書き換えたら作り直す
+    this.dataItems = null; // DATA の項目の一覧 [{ text, quoted, line }]。必要になったら作る。行を書き換えたら作り直す
     this.state = 'ready';
     this.column = 0;
     this.clearVariables();
@@ -89,6 +94,7 @@
     this.wendMatches = {};
     this.blockMatches = {};
     this.subTable = null;
+    this.dataItems = null;
   };
 
   Machine.prototype.seedRandom = function (seed) {
@@ -105,6 +111,7 @@
     // GOSUB と CALL の枠: { line, stmt, direct, forDepth, whileDepth, sub }
     // CALL の枠は sub に { name, saved: [{ name, had, value }] } を持つ（SUB を出るときに戻す変数）。
     this.gosubStack = [];
+    this.dataPointer = 0;   // 次に READ する DATA の項目（RUN と RESTORE で先頭に戻る）
   };
 
   // ---- 出力 ----
@@ -221,7 +228,7 @@
   Machine.prototype.reportError = function (e) {
     if (!(e instanceof BasicError)) throw e;
     this.newlineIfNeeded();
-    var line = this.state === 'ready' ? null : this.currentLineNumber();
+    var line = e.line !== undefined ? e.line : this.state === 'ready' ? null : this.currentLineNumber();
     this.print(e.message + (line !== null ? ' IN ' + line : '') + '\n');
     this.stop();
   };
@@ -524,6 +531,13 @@
     },
 
     RUN: function (s) {
+      if (s.file !== null) {
+        this.loadFile(s.file);
+        if (this.lineNumbers.length === 0) return;
+        this.pc = { line: 0, stmt: 0 };
+        this.state = 'running';
+        return;
+      }
       this.clearVariables();
       if (s.line !== null) {
         this.jumpTo(s.line);
@@ -534,6 +548,72 @@
       }
     },
 
+    // ---- DATA / READ / RESTORE ----
+
+    DATA: function () {},
+
+    READ: function (s) {
+      var items = this.data();
+      for (var i = 0; i < s.targets.length; i++) {
+        var target = s.targets[i];
+        if (target.subs) checkArrayName(target.name);
+        if (this.dataPointer >= items.length) throw new BasicError('OUT OF DATA');
+        var item = items[this.dataPointer++];
+        var value;
+        if (isStringName(target.name)) {
+          value = item.text;
+        } else if (item.quoted || !/^([+-]?(\d+\.?\d*|\.\d+)(E[+-]?\d+)?)?$/i.test(item.text)) {
+          // 数に読めない項目は、DATA の行の ?SYNTAX ERROR（Applesoft と同じ）
+          var e = new BasicError('SYNTAX');
+          e.line = item.line;
+          throw e;
+        } else {
+          value = item.text === '' ? 0 : parseFloat(item.text);
+        }
+        this.assignTarget(target, value);
+      }
+    },
+
+    RESTORE: function () {
+      this.dataPointer = 0;
+    },
+
+    // ---- 画面とキーボード ----
+
+    HOME: function () {
+      this.home();
+      this.column = 0;
+    },
+
+    // GET A$: キーを 1 つ待つ。Enter は押すまで待たない。押したキーは画面に出さない。
+    GET: function (s) {
+      if (this.pc.line === DIRECT) throw new BasicError('ILLEGAL DIRECT');
+      if (s.target.subs) checkArrayName(s.target.name);
+      this.inputRequest = { key: s.target };
+      this.state = 'key';
+    },
+
+    // ---- ディスク（DOS 3.3 風）----
+
+    CATALOG: function () {
+      var disk = this.requireDisk();
+      this.newlineIfNeeded();
+      this.print('\nDISK VOLUME 254\n\n');
+      var names = disk.catalog();
+      for (var i = 0; i < names.length; i++) {
+        var size = disk.read(names[i]).join('\n').length;
+        var sectors = String(Math.ceil(size / 256) + 1);
+        while (sectors.length < 3) sectors = '0' + sectors;
+        this.print(' A ' + sectors + ' ' + names[i] + '\n');
+      }
+      this.print('\n');
+    },
+
+    LOAD: function (s) {
+      this.loadFile(s.file);
+      this.stop();
+    },
+
     LIST: function (s) {
       for (var i = 0; i < this.lineNumbers.length; i++) {
         var n = this.lineNumbers[i];
@@ -541,6 +621,63 @@
         if (s.to !== null && n > s.to) break;
         this.print(n + ' ' + this.program[n] + '\n');
       }
+    }
+  };
+
+  // DATA の項目の一覧。行の順に、1 行の中では左から。
+  Machine.prototype.data = function () {
+    if (!this.dataItems) {
+      var items = [];
+      for (var i = 0; i < this.lineNumbers.length; i++) {
+        var n = this.lineNumbers[i];
+        Parser.dataIn(this.program[n]).forEach(function (item) {
+          items.push({ text: item.text, quoted: item.quoted, line: n });
+        });
+      }
+      this.dataItems = items;
+    }
+    return this.dataItems;
+  };
+
+  Machine.prototype.requireDisk = function () {
+    if (!this.disk) throw new BasicError('NO DISK', 'I/O ERROR');
+    return this.disk;
+  };
+
+  // ディスクからプログラムを読み込む。いまのプログラムと変数は消える（NEW と同じ）。
+  // 先に全部の行を確かめてから差し替えるので、読み込みに失敗したときはいまのプログラムが残る。
+  Machine.prototype.loadFile = function (name) {
+    var lines = this.requireDisk().read(name);
+    if (!lines) throw new BasicError('FILE NOT FOUND', 'FILE NOT FOUND');
+    var program = {};
+    for (var i = 0; i < lines.length; i++) {
+      var m = /^\s*(\d+)\s*(.*)$/.exec(lines[i]);
+      if (!m) continue; // 空行など
+      var n = Number(m[1]);
+      if (n > Parser.MAX_LINE) throw new BasicError('SYNTAX');
+      if (m[2].trim() !== '') program[n] = m[2];
+    }
+    STATEMENTS.NEW.call(this);
+    this.program = program;
+    this.lineNumbers = Object.keys(program).map(Number).sort(function (a, b) { return a - b; });
+  };
+
+  // GET 待ちのときに、押されたキーを 1 文字渡す。Enter は "\r"（CHR$(13)）。
+  // 数値の変数に GET したときは、数字なら その数、それ以外は ?SYNTAX ERROR（Applesoft と同じ）。
+  Machine.prototype.key = function (ch) {
+    if (this.state !== 'key') return;
+    var target = this.inputRequest.key;
+    this.inputRequest = null;
+    this.state = 'running';
+    try {
+      if (isStringName(target.name)) {
+        this.assignTarget(target, ch);
+      } else {
+        if (!/^[0-9]$/.test(ch)) throw new BasicError('SYNTAX');
+        this.assignTarget(target, Number(ch));
+      }
+    } catch (e) {
+      this.reportError(e);
     }
   };
 

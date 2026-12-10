@@ -36,3 +36,9 @@ test('exponent notation', () => {
 test('unknown characters are syntax errors', () => {
   assert.throws(() => tokenize('PRINT @'), { message: '?SYNTAX ERROR' });
 });
+
+test('DATA keeps the rest of the statement raw, up to a colon outside quotes', () => {
+  assert.deepStrictEqual(kinds('DATA 1, "A:B" ,X Y:PRINT'), [
+    'kw:DATA', 'data: 1, "A:B" ,X Y', 'op::', 'kw:PRINT', 'eol:null'
+  ]);
+});

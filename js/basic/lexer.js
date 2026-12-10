@@ -15,7 +15,8 @@
     'PRINT', 'LET', 'IF', 'THEN', 'GOTO', 'FOR', 'TO', 'STEP', 'NEXT',
     'INPUT', 'END', 'REM', 'LIST', 'RUN', 'NEW', 'AND', 'OR', 'NOT',
     'GOSUB', 'RETURN', 'DIM', 'ON', 'ELSE', 'WHILE', 'WEND',
-    'ELSEIF', 'SUB', 'CALL', 'LOCAL', 'EXIT'
+    'ELSEIF', 'SUB', 'CALL', 'LOCAL', 'EXIT',
+    'DATA', 'READ', 'RESTORE', 'HOME', 'GET', 'CATALOG', 'LOAD'
   ];
   var KEYWORD_SET = {};
   KEYWORDS.forEach(function (k) { KEYWORD_SET[k] = true; });
@@ -26,7 +27,8 @@
   function isDigit(c) { return c >= '0' && c <= '9'; }
   function isAlpha(c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 
-  // トークン: { type: 'num'|'str'|'id'|'kw'|'op'|'rem'|'eol', value }
+  // トークン: { type: 'num'|'str'|'id'|'kw'|'op'|'rem'|'data'|'eol', value }
+  // DATA の後ろは、クォートの外の ':' か行末までをそのまま 'data' トークンにする（Applesoft と同じく生の文字列）。
   function tokenize(src) {
     var tokens = [];
     var i = 0;
@@ -77,6 +79,16 @@
           tokens.push({ type: 'kw', value: 'REM' });
           tokens.push({ type: 'rem', value: src.slice(i) });
           i = n;
+        } else if (word === 'DATA') {
+          var d = i;
+          var quoted = false;
+          while (d < n && (quoted || src.charAt(d) !== ':')) {
+            if (src.charAt(d) === '"') quoted = !quoted;
+            d++;
+          }
+          tokens.push({ type: 'kw', value: 'DATA' });
+          tokens.push({ type: 'data', value: src.slice(i, d) });
+          i = d;
         } else if (KEYWORD_SET[word]) {
           tokens.push({ type: 'kw', value: word });
         } else {
