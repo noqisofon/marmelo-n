@@ -47,11 +47,6 @@
     screenEl.textContent = view.join('\n');
   }
 
-  function center(text) {
-    var pad = Math.max(0, Math.floor((COLS - text.length) / 2));
-    return new Array(pad + 1).join(' ') + text;
-  }
-
   function showPrompt() {
     if (current !== '') write('\n');
     write(PROMPT);
@@ -79,7 +74,7 @@
     root.Marmelo.Beep.bootBeep();
     lines = [];
     current = '';
-    write(center('MARMELO /\\/') + '\n\n');
+    write(root.Marmelo.Boot.message(COLS));
     showPrompt();
     render();
   }
