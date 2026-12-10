@@ -1,0 +1,39 @@
+// 起動時の「ピポッ」。Web Audio の矩形波で2音鳴らす。
+(function (root) {
+  'use strict';
+
+  var ctx = null;
+
+  function audioContext() {
+    if (!ctx) {
+      var AC = root.AudioContext || root.webkitAudioContext;
+      if (!AC) return null;
+      ctx = new AC();
+    }
+    return ctx;
+  }
+
+  function tone(ac, freq, start, duration) {
+    var osc = ac.createOscillator();
+    var gain = ac.createGain();
+    osc.type = 'square';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.08, start);
+    gain.gain.setValueAtTime(0, start + duration);
+    osc.connect(gain).connect(ac.destination);
+    osc.start(start);
+    osc.stop(start + duration + 0.01);
+  }
+
+  function bootBeep() {
+    var ac = audioContext();
+    if (!ac) return;
+    if (ac.state === 'suspended') ac.resume();
+    var t = ac.currentTime + 0.02;
+    tone(ac, 1000, t, 0.07);        // ピ
+    tone(ac, 1500, t + 0.08, 0.10); // ポッ
+  }
+
+  root.Marmelo = root.Marmelo || {};
+  root.Marmelo.Beep = { bootBeep: bootBeep };
+})(this);
