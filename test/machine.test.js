@@ -488,3 +488,74 @@ test('INPUT into a function name fails before asking', () => {
   assert.strictEqual(run(['10 INPUT INT(1)'], { inputs: ['5'] }), '?SYNTAX ERROR IN 10\n');
   assert.strictEqual(run(['10 LET INT(1)=5']), '?SYNTAX ERROR IN 10\n');
 });
+
+// ---- ON X GOTO / GOSUB ----
+
+const ON_TARGETS = ['100 PRINT "A": END', '200 PRINT "B": END', '300 PRINT "C": END'];
+
+test('ON X GOTO picks the X-th line', () => {
+  assert.strictEqual(run(['10 X=1: ON X GOTO 100,200,300'].concat(ON_TARGETS)), 'A\n');
+  assert.strictEqual(run(['10 X=2: ON X GOTO 100,200,300'].concat(ON_TARGETS)), 'B\n');
+  assert.strictEqual(run(['10 X=3: ON X GOTO 100,200,300'].concat(ON_TARGETS)), 'C\n');
+});
+
+test('ON truncates X toward zero', () => {
+  assert.strictEqual(run(['10 ON 2.9 GOTO 100,200,300'].concat(ON_TARGETS)), 'B\n');
+  assert.strictEqual(run(['10 ON 1+1 GOTO 100,200,300'].concat(ON_TARGETS)), 'B\n');
+});
+
+test('ON with 0 or too large X goes on to the next statement', () => {
+  const prog = (x) => ['10 ON ' + x + ' GOTO 100,200: PRINT "NEXT"', '20 PRINT "LINE 20": END'].concat(ON_TARGETS);
+  assert.strictEqual(run(prog('0')), 'NEXT\nLINE 20\n');
+  assert.strictEqual(run(prog('0.5')), 'NEXT\nLINE 20\n');
+  assert.strictEqual(run(prog('3')), 'NEXT\nLINE 20\n');
+  assert.strictEqual(run(prog('255')), 'NEXT\nLINE 20\n');
+});
+
+test('ON with negative or over 255 X is an illegal quantity', () => {
+  assert.strictEqual(run(['10 ON -1 GOTO 100'].concat(ON_TARGETS)), '?ILLEGAL QUANTITY ERROR IN 10\n');
+  assert.strictEqual(run(['10 ON 256 GOTO 100'].concat(ON_TARGETS)), '?ILLEGAL QUANTITY ERROR IN 10\n');
+  assert.strictEqual(run(['10 ON 256 GOSUB 100'].concat(ON_TARGETS)), '?ILLEGAL QUANTITY ERROR IN 10\n');
+});
+
+test('ON with a string is a type mismatch', () => {
+  assert.strictEqual(run(['10 ON "A" GOTO 100'].concat(ON_TARGETS)), '?TYPE MISMATCH ERROR IN 10\n');
+});
+
+test('ON X GOTO to a missing line', () => {
+  assert.strictEqual(run(['10 ON 2 GOTO 100,999'].concat(ON_TARGETS)), "?UNDEF'D STATEMENT ERROR IN 10\n");
+});
+
+test('ON X GOSUB returns to the statement after ON', () => {
+  assert.strictEqual(
+    run([
+      '10 FOR I=0 TO 3: ON I GOSUB 100,200,300: PRINT "/";: NEXT: END',
+      '100 PRINT "A";: RETURN', '200 PRINT "B";: RETURN', '300 PRINT "C";: RETURN'
+    ]),
+    '/A/B/C/');
+});
+
+test('ON X GOSUB that is not taken pushes nothing', () => {
+  assert.strictEqual(run(['10 ON 0 GOSUB 100: RETURN', '100 END']), '?RETURN WITHOUT GOSUB ERROR IN 10\n');
+});
+
+test('ON after IF THEN', () => {
+  assert.strictEqual(run(['10 X=3: IF X>1 THEN ON X-1 GOTO 100,200', '20 PRINT "NO"'].concat(ON_TARGETS)), 'B\n');
+});
+
+test('ON syntax errors', () => {
+  for (const line of ['10 ON 1', '10 ON 1 GOTO', '10 ON 1 GOTO 100,', '10 ON 1 PRINT 100', '10 ON GOTO 100', '10 ON 1 GOTO 100,X']) {
+    assert.strictEqual(run([line].concat(ON_TARGETS)), '?SYNTAX ERROR IN 10\n', line);
+  }
+});
+
+test('ON works in direct mode', () => {
+  assert.strictEqual(direct('ON 2 GOTO 10,20'), "?UNDEF'D STATEMENT ERROR\n");
+  const { out } = session(['100 PRINT "SUB": RETURN', 'ON 1 GOSUB 100: PRINT "BACK"']);
+  assert.match(out, /SUB\nBACK\n/);
+});
+
+test('LIST shows ON as typed', () => {
+  const { out } = session(['10 ON X GOSUB 100,200', 'LIST']);
+  assert.match(out, /LIST\n10 ON X GOSUB 100,200\n/);
+});

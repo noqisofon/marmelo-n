@@ -26,7 +26,7 @@ RUN
 いまわかるもの:
 
 - コマンド: `RUN [行]` `LIST [n][-m]` `NEW`、行番号だけ打つとその行を消す
-- 文: `PRINT`（`;` `,`）、`LET`（省略可）、`IF … THEN 文|行`、`IF … GOTO 行`、`GOTO`、`GOSUB 行` / `RETURN`、`FOR … TO … STEP`、`NEXT [I,J]`、`DIM A(10),B$(3,4)`、`INPUT ["見出し";] A,B$,C(I)`、`END`、`REM`、`:` で 1 行に複数
+- 文: `PRINT`（`;` `,`）、`LET`（省略可）、`IF … THEN 文|行`、`IF … GOTO 行`、`GOTO`、`GOSUB 行` / `RETURN`、`ON X GOTO|GOSUB 行,行,…`、`FOR … TO … STEP`、`NEXT [I,J]`、`DIM A(10),B$(3,4)`、`INPUT ["見出し";] A,B$,C(I)`、`END`、`REM`、`:` で 1 行に複数
 - 式: `+ - * / ^`、`= <> < > <= >=`、`AND OR NOT`、数値変数 `A`、文字列変数 `A$`
 - 配列: `DIM A(N)` で添字 0〜N。DIM しないで使うと各次元 0〜10 で自動的にできる。何次元でも可。`A` と `A(1)` は別物
 - 関数: `RND(x)` `INT(x)` `ABS(x)`
@@ -38,6 +38,7 @@ RUN
 - 識別子は英数字の最長一致で読みます（`SCORE` は `SC OR E` にならない）。その代わり `FORI=1TO10` のように詰めて書くのは通りません
 - 変数名は全文字が有効です（本物は先頭 2 文字だけ）
 - `GOSUB` の入れ子は 1000 段まで（本物はスタックが小さく、深く入れ子にすると `?OUT OF MEMORY`）。配列の要素は合計 100 万個まで
+- `ON X GOTO 100,200,ZZ` のように行番号の並びに誤りがあると、どれが選ばれても `?SYNTAX ERROR` です（本物は選ばれた番号より後ろを読まないので、手前が選ばれれば通る）
 - `NOT` は比較より弱く結びつきます。`IF NOT X = 5` は `NOT (X = 5)` と読みます（本物は `(NOT X) = 5`）。そのため `PRINT NOT 1 + 1` は本物だと 1、Marmelo だと 0 です
 
 中身は `js/basic/` にあり、字句解析（lexer）→ 構文解析（parser）→ 実行機械（machine）に分かれています。

@@ -288,6 +288,15 @@
       this.gosubStack.push(frame);
     },
 
+    // ON X GOTO/GOSUB: X を整数に切り捨て、1 なら 1 番目の行へ。0 や行の数より大きいときは次の文へ進む。
+    // 負や 255 を超えるものは ?ILLEGAL QUANTITY（Applesoft と同じ）。
+    ON: function (s) {
+      var v = Math.trunc(this.evaluateNumber(s.expr));
+      if (v < 0 || v > 255) throw new BasicError('ILLEGAL QUANTITY');
+      if (v === 0 || v > s.lines.length) return;
+      STATEMENTS[s.kind].call(this, { type: s.kind, line: s.lines[v - 1] });
+    },
+
     RETURN: function () {
       var frame = this.gosubStack.pop();
       if (!frame) throw new BasicError('RETURN WITHOUT GOSUB');

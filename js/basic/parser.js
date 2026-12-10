@@ -7,6 +7,7 @@
 //   { type: 'LET', name, subs, expr }           subs は配列要素なら添字の式の配列、普通の変数なら null
 //   { type: 'IF', cond }
 //   { type: 'GOTO', line } { type: 'GOSUB', line } { type: 'RETURN' }
+//   { type: 'ON', expr, kind, lines }           kind は 'GOTO' か 'GOSUB'、lines は行番号の配列
 //   { type: 'DIM', arrays: [{ name, dims }] }    dims は大きさの式の配列
 //   { type: 'FOR', name, from, to, step }       step は省略時 null
 //   { type: 'NEXT', names }                      names は空配列のこともある
@@ -98,6 +99,9 @@
       case 'GOTO':
       case 'GOSUB':
         stmts.push({ type: t.value, line: this.parseLineNumber() });
+        return;
+      case 'ON':
+        stmts.push(this.parseOn());
         return;
       case 'RETURN':
         stmts.push({ type: 'RETURN' });
@@ -199,6 +203,19 @@
     }
     // THEN の後の文は parseLine のループが続けて読む。
     if (this.atStatementEnd()) throw new BasicError('SYNTAX');
+  };
+
+  // ON X GOTO 100,200,300 / ON X GOSUB …
+  // 本物の Applesoft は選ばれた番号より後ろを読まないが、ここでは行ごと先に構文を調べる。
+  Parser.prototype.parseOn = function () {
+    var expr = this.parseExpr();
+    var kind;
+    if (this.accept('kw', 'GOTO')) kind = 'GOTO';
+    else if (this.accept('kw', 'GOSUB')) kind = 'GOSUB';
+    else throw new BasicError('SYNTAX');
+    var lines = [this.parseLineNumber()];
+    while (this.accept('op', ',')) lines.push(this.parseLineNumber());
+    return { type: 'ON', expr: expr, kind: kind, lines: lines };
   };
 
   Parser.prototype.parseFor = function () {
