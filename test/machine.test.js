@@ -287,3 +287,42 @@ test('a number guessing game can be written and played', () => {
     ''
   ].join('\n'));
 });
+
+// ---- レビューで見つかった細かい点 ----
+
+test('numbers that round up to 10 digits switch to E notation', () => {
+  assert.strictEqual(direct('PRINT 999999999.7'), '1E+09\n');
+});
+
+test('a fractional line number is a syntax error', () => {
+  const { out } = session(['10.5 PRINT 1', 'LIST']);
+  assert.strictEqual(out, '10.5 PRINT 1\n?SYNTAX ERROR\nLIST\n');
+});
+
+test('zero to a negative power is division by zero', () => {
+  assert.strictEqual(direct('PRINT 0^-1'), '?DIVISION BY ZERO ERROR\n');
+});
+
+test('NOT binds looser than comparisons and arithmetic (deliberately unlike Applesoft)', () => {
+  assert.strictEqual(direct('PRINT NOT 1 + 1'), '0\n');
+  assert.strictEqual(direct('X=3: PRINT NOT X = 5'), '1\n');
+});
+
+test('functions check argument count and type', () => {
+  assert.strictEqual(direct('PRINT INT()'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('PRINT INT(1,2)'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('PRINT INT("A")'), '?TYPE MISMATCH ERROR\n');
+});
+
+test('the function table supports optional and string arguments', () => {
+  const { FUNCTIONS } = require('../js/basic/machine.js');
+  FUNCTIONS.TESTMID$ = {
+    args: ['str', 'num', 'num'], min: 2,
+    fn: (s, start, len) => s.substr(start - 1, len === undefined ? s.length : len)
+  };
+  try {
+    assert.strictEqual(direct('PRINT TESTMID$("MARMELO",2);" ";TESTMID$("MARMELO",2,3)'), 'ARMELO ARM\n');
+  } finally {
+    delete FUNCTIONS.TESTMID$;
+  }
+});

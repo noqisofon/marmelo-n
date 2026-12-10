@@ -23,12 +23,14 @@
   function formatNumber(n) {
     if (n === 0) return '0';
     var s;
-    var abs = Math.abs(n);
+    // 9 桁に丸めてから範囲を見る（999999999.7 は 1E+09 になる）
+    var r = parseFloat(n.toPrecision(9));
+    var abs = Math.abs(r);
     if (abs >= 1e-2 && abs < 1e9) {
-      s = String(parseFloat(n.toPrecision(9)));
+      s = String(r);
     } else {
       // 1E+10 / 1.5E-05 の形
-      var m = /^(-?\d(?:\.\d+)?)e([+-])(\d+)$/.exec(n.toExponential(8).replace(/\.?0+e/, 'e'));
+      var m = /^(-?\d(?:\.\d+)?)e([+-])(\d+)$/.exec(r.toExponential(8).replace(/\.?0+e/, 'e'));
       s = m[1] + 'E' + m[2] + (m[3].length < 2 ? '0' + m[3] : m[3]);
     }
     return s.replace(/^(-?)0\./, '$1.');
@@ -112,6 +114,11 @@
     if (src === '') return;
 
     var m = /^(\d+)\s*(.*)$/.exec(src);
+    if (m && src.charAt(m[1].length) === '.') {
+      // 10.5 PRINT 1 のような小数の行番号
+      this.reportError(new BasicError('SYNTAX'));
+      return;
+    }
     if (m) {
       this.storeLine(m[1], m[2]);
       return;
@@ -443,7 +450,10 @@
         if (r === 0) throw new BasicError('DIVISION BY ZERO');
         v = l / r;
         break;
-      case '^': v = Math.pow(l, r); break;
+      case '^':
+        if (l === 0 && r < 0) throw new BasicError('DIVISION BY ZERO');
+        v = Math.pow(l, r);
+        break;
       case '=': return bool(l === r);
       case '<>': return bool(l !== r);
       case '<': return bool(l < r);
@@ -460,26 +470,38 @@
   };
 
   // 組み込み関数。新しい関数はここに足す。
+  // args は引数の型（'num' か 'str'）を順に並べたもの。min 個目より後ろは省略できる
+  // （省略した引数は undefined で渡る）。min を書かなければ全部必須。
   var FUNCTIONS = {
     // RND(正) は次の乱数、RND(0) は直前の乱数、RND(負) はその値でシードし直す
-    RND: function (x) {
-      if (x < 0) this.seedRandom(Math.floor(-x * 1000003));
-      if (x !== 0) this.lastRandom = this.random();
-      return this.lastRandom;
+    RND: {
+      args: ['num'],
+      fn: function (x) {
+        if (x < 0) this.seedRandom(Math.floor(-x * 1000003));
+        if (x !== 0) this.lastRandom = this.random();
+        return this.lastRandom;
+      }
     },
-    INT: function (x) { return Math.floor(x); },
-    ABS: function (x) { return Math.abs(x); }
+    INT: { args: ['num'], fn: function (x) { return Math.floor(x); } },
+    ABS: { args: ['num'], fn: function (x) { return Math.abs(x); } }
   };
 
   Machine.prototype.callFunction = function (e) {
-    var fn = FUNCTIONS[e.name];
-    if (!fn) throw new BasicError('SYNTAX');
-    if (e.args.length !== fn.length) throw new BasicError('SYNTAX');
+    var def = FUNCTIONS[e.name];
+    if (!def) throw new BasicError('SYNTAX');
+    var min = def.min !== undefined ? def.min : def.args.length;
+    if (e.args.length < min || e.args.length > def.args.length) throw new BasicError('SYNTAX');
     var args = [];
-    for (var i = 0; i < e.args.length; i++) args.push(this.evaluateNumber(e.args[i]));
-    return fn.apply(this, args);
+    for (var i = 0; i < e.args.length; i++) {
+      var v = this.evaluate(e.args[i]);
+      var want = def.args[i] === 'str' ? 'string' : 'number';
+      if (typeof v !== want) throw new BasicError('TYPE MISMATCH');
+      args.push(v);
+    }
+    return def.fn.apply(this, args);
   };
 
+  Machine.FUNCTIONS = FUNCTIONS;
   Machine.formatNumber = formatNumber;
   return Machine;
 });
