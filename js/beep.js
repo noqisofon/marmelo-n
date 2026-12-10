@@ -39,11 +39,14 @@
   var BELL_LENGTH = 0.1;
   var BELL_GAP = 0.02;
   var bellFree = 0; // 次のベルを鳴らせる時刻
+  // Marmelo はベルの間も止まらないので、予約がたまりすぎないよう 1 秒先まで埋まっていたら鳴らさない。
+  var BELL_BACKLOG = 1;
 
   function bell() {
     var ac = audioContext();
     if (!ac) return;
     if (ac.state === 'suspended') ac.resume();
+    if (bellFree - ac.currentTime > BELL_BACKLOG) return;
     var start = Math.max(ac.currentTime + 0.02, bellFree);
     tone(ac, 1000, start, BELL_LENGTH);
     bellFree = start + BELL_LENGTH + BELL_GAP;
