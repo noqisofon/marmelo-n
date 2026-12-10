@@ -733,7 +733,8 @@ test('ELSE IF chains', () => {
 
 test('ELSE without an IF, or with nothing after it, is a syntax error', () => {
   assert.strictEqual(direct('PRINT 1 ELSE PRINT 2'), '?SYNTAX ERROR\n');
-  assert.strictEqual(direct('ELSE PRINT 2'), '?SYNTAX ERROR\n');
+  // 行の頭の ELSE はブロック IF の ELSE で、直接モードでは使えない
+  assert.strictEqual(direct('ELSE PRINT 2'), '?ILLEGAL DIRECT ERROR\n');
   assert.strictEqual(direct('IF 1 THEN PRINT 1 ELSE'), '?SYNTAX ERROR\n');
   assert.strictEqual(direct('IF 1 THEN PRINT 1 ELSE PRINT 2 ELSE PRINT 3'), '?SYNTAX ERROR\n');
   assert.strictEqual(direct('IF 1 THEN ELSE PRINT 2'), '?SYNTAX ERROR\n');
@@ -883,4 +884,307 @@ test('editing a line re-pairs WEND with WHILE', () => {
     'RUN'
   ]);
   assert.match(out, /RUN\nA12$/);
+});
+
+// ---- ブロック IF（IF … THEN / ELSEIF / ELSE / END IF、QuickBASIC 風）----
+
+const sign = (x) => run([
+  '10 X=' + x,
+  '20 IF X>0 THEN',
+  '30   PRINT "PLUS"',
+  '40 ELSEIF X<0 THEN',
+  '50   PRINT "MINUS"',
+  '60 ELSE',
+  '70   PRINT "ZERO"',
+  '80 END IF',
+  '90 PRINT "DONE"'
+]);
+
+test('block IF runs exactly one branch', () => {
+  assert.strictEqual(sign(5), 'PLUS\nDONE\n');
+  assert.strictEqual(sign(-5), 'MINUS\nDONE\n');
+  assert.strictEqual(sign(0), 'ZERO\nDONE\n');
+});
+
+test('block IF without ELSE skips to END IF', () => {
+  const prog = (x) => ['10 IF ' + x + ' THEN', '20 PRINT "A"', '30 PRINT "B"', '40 END IF', '50 PRINT "C"'];
+  assert.strictEqual(run(prog(1)), 'A\nB\nC\n');
+  assert.strictEqual(run(prog(0)), 'C\n');
+});
+
+test('several ELSEIFs are tried in order and only the first true one runs', () => {
+  const prog = (x) => [
+    '10 X=' + x,
+    '20 IF X=1 THEN',
+    '30 PRINT "ONE"',
+    '40 ELSEIF X<3 THEN',
+    '50 PRINT "SMALL"',
+    '60 ELSEIF X<10 THEN',
+    '70 PRINT "MEDIUM"',
+    '80 END IF'
+  ];
+  assert.strictEqual(run(prog(1)), 'ONE\n');
+  assert.strictEqual(run(prog(2)), 'SMALL\n');
+  assert.strictEqual(run(prog(5)), 'MEDIUM\n');
+  assert.strictEqual(run(prog(50)), '');
+});
+
+test('block IFs nest', () => {
+  const prog = (a, b) => [
+    '10 A=' + a + ': B=' + b,
+    '20 IF A THEN',
+    '30   IF B THEN',
+    '40     PRINT "AB"',
+    '50   ELSE',
+    '60     PRINT "A"',
+    '70   END IF',
+    '80 ELSE',
+    '90   IF B THEN PRINT "B" ELSE PRINT "NONE"',
+    '100 END IF'
+  ];
+  assert.strictEqual(run(prog(1, 1)), 'AB\n');
+  assert.strictEqual(run(prog(1, 0)), 'A\n');
+  assert.strictEqual(run(prog(0, 1)), 'B\n');
+  assert.strictEqual(run(prog(0, 0)), 'NONE\n');
+});
+
+test('a skipped branch is not evaluated, even if it is broken', () => {
+  assert.strictEqual(run(['10 IF 0 THEN', '20 FOO BAR', '30 PRINT 1/0', '40 END IF', '50 PRINT "OK"']), 'OK\n');
+  // ただし IF や ELSE が書かれた壊れた行は数えようがないのでエラー
+  assert.strictEqual(run(['10 IF 0 THEN', '20 ELSE FOO BAR', '30 END IF']), '?SYNTAX ERROR IN 20\n');
+});
+
+test('block parts may share a line with other statements', () => {
+  assert.strictEqual(run(['10 X=2: IF X=2 THEN', '20 PRINT "TWO": END IF: PRINT "END"']), 'TWO\nEND\n');
+  assert.strictEqual(run(['10 IF 0 THEN', '20 PRINT 1', '30 ELSE PRINT 2: PRINT 3', '40 END IF']), '2\n3\n');
+  assert.strictEqual(run(['10 IF 0 THEN', '20 ELSEIF 1 THEN PRINT "E"', '30 END IF']), 'E\n');
+});
+
+test('ELSEIF THEN with a line number jumps there', () => {
+  assert.strictEqual(run(['10 IF 0 THEN', '20 ELSEIF 1 THEN 100', '30 END IF', '40 END', '100 PRINT "HERE"']), 'HERE\n');
+});
+
+test('an error in an ELSEIF condition reports its line', () => {
+  assert.strictEqual(run(['10 IF 0 THEN', '20 ELSEIF 1/0 THEN', '30 END IF']), '?DIVISION BY ZERO ERROR IN 20\n');
+});
+
+test('block IF inside a loop, and GOTO out of a block', () => {
+  assert.strictEqual(run([
+    '10 FOR I=1 TO 4',
+    '20 IF I=INT(I/2)*2 THEN',
+    '30   PRINT I;"EVEN"',
+    '40 ELSE',
+    '50   IF I=3 THEN',
+    '60     GOTO 100',
+    '70   END IF',
+    '80   PRINT I;"ODD"',
+    '90 END IF',
+    '100 NEXT'
+  ]), '1ODD\n2EVEN\n4EVEN\n');
+});
+
+test('block IF without END IF', () => {
+  assert.strictEqual(run(['10 IF 0 THEN', '20 PRINT 1']), '?IF WITHOUT END IF ERROR IN 10\n');
+  assert.strictEqual(run(['10 IF 1 THEN', '20 PRINT 1', '30 ELSE', '40 PRINT 2']), '1\n?IF WITHOUT END IF ERROR IN 30\n');
+  // ブロック IF は SUB をまたげない
+  assert.strictEqual(run(['10 IF 0 THEN', '20 SUB F', '30 END SUB', '40 END IF']), '?IF WITHOUT END IF ERROR IN 10\n');
+});
+
+test('block IF parts are illegal in direct mode', () => {
+  assert.strictEqual(direct('IF 1 THEN'), '?ILLEGAL DIRECT ERROR\n');
+  assert.strictEqual(direct('END IF'), '?ILLEGAL DIRECT ERROR\n');
+  assert.strictEqual(direct('ELSEIF 1 THEN'), '?ILLEGAL DIRECT ERROR\n');
+});
+
+test('block parts cannot follow a one-line IF on the same line', () => {
+  assert.strictEqual(direct('IF 1 THEN IF 1 THEN'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN END IF'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN PRINT 1 ELSE ELSEIF 1 THEN'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN PRINT 1: SUB F'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN :'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('ELSEIF 1 THEN :'), '?SYNTAX ERROR\n');
+});
+
+test('one-line IF still works next to block IF', () => {
+  assert.strictEqual(run(['10 IF 1 THEN', '20 IF 0 THEN PRINT "X" ELSE PRINT "Y"', '30 END IF']), 'Y\n');
+  // 1 行 IF の THEN 行番号でブロックの中を飛べる
+  assert.strictEqual(run(['10 IF 1 THEN', '20 IF 1 THEN 40', '30 PRINT "NO"', '40 END IF', '50 PRINT "OK"']), 'OK\n');
+});
+
+// ---- SUB（QuickBASIC 風の定義、BBC BASIC 風の変数）----
+
+test('CALL runs a SUB and comes back', () => {
+  assert.strictEqual(run([
+    '10 CALL HELLO',
+    '20 CALL HELLO()',
+    '30 PRINT "BYE"',
+    '40 END',
+    '100 SUB HELLO',
+    '110 PRINT "HELLO"',
+    '120 END SUB'
+  ]), 'HELLO\nHELLO\nBYE\n');
+});
+
+test('a SUB reached by falling through is skipped', () => {
+  assert.strictEqual(run([
+    '10 SUB HI(N$)',
+    '20 PRINT "HI ";N$',
+    '30 END SUB',
+    '40 CALL HI("A")',
+    '50 PRINT "END"'
+  ]), 'HI A\nEND\n');
+});
+
+test('a whole SUB fits on one line', () => {
+  assert.strictEqual(run(['10 SUB TWICE(X): PRINT X*2: END SUB', '20 CALL TWICE(4): CALL TWICE(5)']), '8\n10\n');
+});
+
+test('arguments are passed by value and are local to the SUB', () => {
+  assert.strictEqual(run([
+    '10 X=1: Y$="OUT"',
+    '20 CALL F(10, "IN")',
+    '30 PRINT X;" ";Y$',
+    '40 END',
+    '100 SUB F(X, Y$)',
+    '110 PRINT X;" ";Y$',
+    '120 X=99',
+    '130 END SUB'
+  ]), '10 IN\n1 OUT\n');
+});
+
+test('arguments are computed before entering the SUB', () => {
+  assert.strictEqual(run(['10 X=5: CALL F(X+1): PRINT X: END', '20 SUB F(X): PRINT X: END SUB']), '6\n5\n');
+});
+
+test('other variables are shared with the caller', () => {
+  assert.strictEqual(run([
+    '10 SCORE=0',
+    '20 CALL ADD(10): CALL ADD(5)',
+    '30 PRINT SCORE',
+    '40 END',
+    '100 SUB ADD(N): SCORE=SCORE+N: END SUB'
+  ]), '15\n');
+});
+
+test('LOCAL variables start empty and are restored on the way out', () => {
+  assert.strictEqual(run([
+    '10 I=7: A$="KEEP": T=3',
+    '20 CALL COUNT',
+    '30 PRINT I;A$;T',
+    '40 END',
+    '100 SUB COUNT',
+    '110 LOCAL I, A$, U',
+    '120 PRINT I;"[";A$;"]"',
+    '130 FOR I=1 TO 3: A$=A$+"*": NEXT',
+    '140 PRINT A$: T=T+1',
+    '150 END SUB'
+  ]), '0[]\n***\n7KEEP4\n');
+});
+
+test('a variable that did not exist before goes away again', () => {
+  assert.strictEqual(run(['10 CALL F: PRINT "[";Z$;"]": END', '20 SUB F: LOCAL Z$: Z$="X": END SUB']), '[]\n');
+});
+
+test('SUBs can call SUBs and recurse', () => {
+  assert.strictEqual(run([
+    '10 CALL FACT(5): PRINT R',
+    '20 CALL COUNTDOWN(3)',
+    '30 END',
+    '100 SUB FACT(N)',
+    '110 IF N<=1 THEN',
+    '120   R=1',
+    '130 ELSE',
+    '140   CALL FACT(N-1): R=R*N',
+    '150 END IF',
+    '160 END SUB',
+    '200 SUB COUNTDOWN(N)',
+    '210 IF N=0 THEN PRINT "GO": EXIT SUB',
+    '220 PRINT N: CALL COUNTDOWN(N-1)',
+    '230 END SUB'
+  ]), '120\n3\n2\n1\nGO\n');
+});
+
+test('EXIT SUB leaves early, even from inside loops', () => {
+  assert.strictEqual(run([
+    '10 FOR I=1 TO 2: CALL FIND: NEXT: PRINT "I=";I',
+    '20 END',
+    '100 SUB FIND',
+    '110 J=0',
+    '120 WHILE 1',
+    '130 J=J+1',
+    '140 FOR K=1 TO 10',
+    '150 IF J*K=6 THEN PRINT J;K: EXIT SUB',
+    '160 NEXT',
+    '170 WEND',
+    '180 END SUB'
+  ]), '16\n16\nI=3\n');
+});
+
+test('GOSUB inside a SUB returns inside the SUB', () => {
+  assert.strictEqual(run([
+    '10 CALL F: PRINT "BACK": END',
+    '100 SUB F',
+    '110 GOSUB 200: PRINT "IN F"',
+    '120 END SUB',
+    '200 PRINT "SUBROUTINE": RETURN'
+  ]), 'SUBROUTINE\nIN F\nBACK\n');
+});
+
+test('RETURN cannot leave a SUB, and END SUB cannot leave a GOSUB', () => {
+  assert.strictEqual(run(['10 CALL F', '20 SUB F: RETURN: END SUB']), '?RETURN WITHOUT GOSUB ERROR IN 20\n');
+  assert.strictEqual(run(['10 GOSUB 20: END', '20 END SUB']), '?NOT IN SUB ERROR IN 20\n');
+  assert.strictEqual(run(['10 LOCAL A']), '?NOT IN SUB ERROR IN 10\n');
+});
+
+test('CALL works in direct mode', () => {
+  const { out } = session(['10 SUB F(A$): PRINT A$: END SUB', 'CALL F("HI"): PRINT "OK"']);
+  assert.strictEqual(out.slice(out.lastIndexOf('"OK"\n') + 5), 'HI\nOK\n');
+});
+
+test('SUB definition mistakes', () => {
+  assert.strictEqual(run(['10 CALL NOPE']), "?UNDEF'D SUB ERROR IN 10\n");
+  assert.strictEqual(run(['10 CALL F(1)', '20 SUB F(A, B): END SUB']), '?ARGUMENT COUNT ERROR IN 10\n');
+  assert.strictEqual(run(['10 CALL F', '20 SUB F(A, B): END SUB']), '?ARGUMENT COUNT ERROR IN 10\n');
+  assert.strictEqual(run(['10 CALL F(1)', '20 SUB F(A$): END SUB']), '?TYPE MISMATCH ERROR IN 10\n');
+  assert.strictEqual(run(['10 CALL F', '20 SUB F', '30 PRINT 1']), '?SUB WITHOUT END SUB ERROR IN 20\n');
+  assert.strictEqual(run(['10 CALL F', '20 SUB F', '30 SUB G', '40 END SUB']), '?SUB WITHOUT END SUB ERROR IN 20\n');
+  assert.strictEqual(run(['10 CALL F', '20 SUB F: END SUB', '30 END SUB']), '?END SUB WITHOUT SUB ERROR IN 30\n');
+  assert.strictEqual(run(['10 CALL F', '20 SUB F: END SUB', '30 SUB F: END SUB']), '?DUPLICATE DEFINITION ERROR IN 30\n');
+  assert.strictEqual(direct('SUB F'), '?ILLEGAL DIRECT ERROR\n');
+});
+
+test('SUB and CALL syntax', () => {
+  assert.strictEqual(direct('SUB F$'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('SUB F(A, A)'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('SUB F(A(1))'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('CALL -936'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('EXIT'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('LOCAL'), '?SYNTAX ERROR\n');
+});
+
+test('editing lines re-reads SUBs', () => {
+  const { out } = session([
+    '10 CALL F: END',
+    '20 SUB F: PRINT "OLD": END SUB',
+    'RUN',
+    '20 SUB F: PRINT "NEW": END SUB',
+    'RUN'
+  ]);
+  assert.strictEqual(out.slice(out.lastIndexOf('RUN\n') + 4), 'NEW\n');
+});
+
+test('deep recursion runs out of memory like GOSUB', () => {
+  assert.strictEqual(run(['10 CALL F', '20 SUB F: CALL F: END SUB']), '?OUT OF MEMORY ERROR IN 20\n');
+});
+
+test('early-style programs with GOTO and GOSUB still run alongside SUBs', () => {
+  assert.strictEqual(run([
+    '10 N=0',
+    '20 GOSUB 100',
+    '30 IF N<3 THEN 20',
+    '40 CALL SHOW(N)',
+    '50 END',
+    '100 N=N+1: RETURN',
+    '200 SUB SHOW(V): PRINT "N=";V: END SUB'
+  ]), 'N=3\n');
 });

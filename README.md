@@ -34,6 +34,27 @@ RUN
 60 PRINT "ATARI! ";T;" KAI DE ATETA"
 ```
 
+`SUB` とブロック IF を使うと、もっと大きなプログラムも組み立てやすくなります。
+
+```
+10 SCORE=0
+20 CALL ROUND(1): CALL ROUND(2)
+30 PRINT "SCORE: ";SCORE
+40 END
+100 SUB ROUND(R)
+110 LOCAL N, G
+120 N=INT(RND(1)*10)+1
+130 INPUT "0-10? ";G
+140 IF G=N THEN
+150   PRINT "ATARI!": SCORE=SCORE+10
+160 ELSEIF ABS(G-N)<=1 THEN
+170   PRINT "OSHII! ";N: SCORE=SCORE+3
+180 ELSE
+190   PRINT "HAZURE ";N
+200 END IF
+210 END SUB
+```
+
 いまわかるもの:
 
 - コマンド: `RUN [行]` `LIST [n][-m]` `NEW`、行番号だけ打つとその行を消す
@@ -46,6 +67,16 @@ RUN
   - `IF … THEN 文|行 ELSE 文|行`。どちら側も行末か次の `ELSE` まで続く。`ELSE` はいちばん近い、まだ `ELSE` のない `IF` と組になるので `IF A THEN … ELSE IF B THEN … ELSE …` と書ける。`ELSE` の前の `:` はあってもなくてもいい
   - `WHILE 条件` … `WEND`。何行にまたがってもよく、入れ子にもできる。条件が偽なら対応する `WEND` の次へ飛ぶ。`?WHILE WITHOUT WEND` `?WEND WITHOUT WHILE`
   - `WHILE` と `WEND` の組は `IF` の中かどうかを見ずに数えるので、`IF … THEN WEND` のように `IF` の中に `WEND` を書かないでください（後ろの `WEND` が組を見つけられず `?WEND WITHOUT WHILE` になる）。ループを途中で次に進めたいときは `GOTO` で最後の `WEND` へ飛びます
+- 後期版の構文（QuickBASIC 風の形、BBC BASIC 風の変数）:
+  - ブロック IF: `THEN` で行が終わる `IF` は、`ELSEIF 条件 THEN` / `ELSE` / `END IF` までの組になる。入れ子にでき、`ELSEIF` はいくつでも書ける。飛ばす側の行は実行しないので、壊れた行があってもエラーにならない（`IF` `ELSE` `SUB` が書かれた壊れた行を除く）。`?IF WITHOUT END IF`
+  - ブロックの `ELSE` は行の頭に書く（`IF` のない行の途中の `ELSE` は `?SYNTAX ERROR`）。`ELSE` と `ELSEIF … THEN` の後ろには `:` なしで文を続けられる
+  - 1 行 `IF` の後ろ（同じ行）にブロックの文（`THEN` で終わる `IF`、`ELSE`、`ELSEIF`、`END IF`、`SUB`、`END SUB`）は書けない。1 行 `IF` は行末まで効くので、組み立てが条件しだいで変わってしまうため
+  - `SUB 名前(A, B$)` … `END SUB` で定義し、`CALL 名前(式, 式)` で呼ぶ（引数がなければ括弧は省略可）。上から流れてきた `SUB` は中身を飛ばす。1 行にまとめて `SUB F(X): PRINT X: END SUB` とも書ける
+  - 引数は値渡しで、`SUB` の中だけの変数になる。ほかの変数は外と共有。`LOCAL A, B$` と書いた変数も `SUB` の中だけのもので、0 か空文字列から始まり、出るときに元の値に戻る（配列は共有のみ）
+  - `EXIT SUB` で途中で抜ける。`SUB` の中の `FOR` `WHILE` や戻っていない `GOSUB` は抜けるときに捨てる。`SUB` は自分自身も呼べる（`GOSUB` と合わせて 1000 段まで）
+  - `RETURN` では `SUB` を抜けられない（`?RETURN WITHOUT GOSUB`）。`SUB` の外の `END SUB` `EXIT SUB` `LOCAL` は `?NOT IN SUB`
+  - エラー: `?UNDEF'D SUB` `?ARGUMENT COUNT`（引数の数が違う）`?SUB WITHOUT END SUB`（`SUB` の中に `SUB` を書いたときも）`?END SUB WITHOUT SUB` `?DUPLICATE DEFINITION`
+  - ブロック IF と `SUB` は直接モードでは使えない（`?ILLEGAL DIRECT`）。`CALL` は使える
 - `Ctrl-C` で実行を止める（`BREAK IN 10`）
 - エラーは Applesoft 風（`?SYNTAX ERROR IN 20` など）
 
@@ -60,7 +91,8 @@ RUN
 - `GOSUB` の入れ子は 1000 段まで（本物はスタックが小さく、深く入れ子にすると `?OUT OF MEMORY`）。配列の要素は合計 100 万個まで
 - `ON X GOTO 100,200,ZZ` のように行番号の並びに誤りがあると、どれが選ばれても `?SYNTAX ERROR` です（本物は選ばれた番号より後ろを読まないので、手前が選ばれれば通る）
 - `WEND` は書いた位置で組になる `WHILE` に戻ります（GW-BASIC は「いちばん最近に実行した `WHILE`」に戻るので、内側のループを `GOTO` で抜けると外側の `WEND` が内側に戻ってしまう）。そのため `GOTO` で `WHILE` を抜けても大丈夫です。逆に、`WHILE` を通らずに `GOTO` でループの中に飛び込むと `?WEND WITHOUT WHILE` になります
-- `ELSE` `WHILE` `WEND` はキーワードなので変数名には使えません（後期版で増えたキーワード）
+- `ELSE` `WHILE` `WEND` `ELSEIF` `SUB` `CALL` `LOCAL` `EXIT` はキーワードなので変数名には使えません（後期版で増えたキーワード）
+- `CALL` は `SUB` を呼ぶ文です。本物の `CALL -936` のような機械語の呼び出しはまだなく、`CALL` の後ろが名前でなければ `?SYNTAX ERROR` です
 - `NOT` は比較より弱く結びつきます。`IF NOT X = 5` は `NOT (X = 5)` と読みます（本物は `(NOT X) = 5`）。そのため `PRINT NOT 1 + 1` は本物だと 1、Marmelo だと 0 です
 
 中身は `js/basic/` にあり、字句解析（lexer）→ 構文解析（parser）→ 実行機械（machine）に分かれています。
