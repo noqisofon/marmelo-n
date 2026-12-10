@@ -840,3 +840,47 @@ test('LIST shows WHILE and ELSE as typed', () => {
   const { out } = session(['10 WHILE X<3: X=X+1: WEND', '20 IF X THEN 30 ELSE 40', 'LIST']);
   assert.match(out, /LIST\n10 WHILE X<3: X=X\+1: WEND\n20 IF X THEN 30 ELSE 40\n$/);
 });
+
+test('leaving an inner WHILE with GOTO does not confuse the outer WEND', () => {
+  assert.strictEqual(run([
+    '10 J=0',
+    '20 WHILE J<2',
+    '30 J=J+1: I=0',
+    '40 WHILE 1',
+    '50 I=I+1: IF I=2 THEN 70',
+    '60 WEND',
+    '70 PRINT "J";J',
+    '80 WEND',
+    '90 PRINT "END"'
+  ]), 'J1\nJ2\nEND\n');
+});
+
+test('WEND goes back to the WHILE it is written with, not the latest one', () => {
+  const { out, machine } = session([
+    '10 N=0',
+    '20 WHILE N<3',
+    '30 N=N+1',
+    '40 WHILE 1: GOTO 60: WEND',
+    '60 WEND',
+    '70 PRINT N',
+    'RUN'
+  ]);
+  assert.match(out, /RUN\n3\n$/);
+  assert.strictEqual(machine.whileStack.length, 0);
+});
+
+test('WEND whose WHILE never ran is WEND WITHOUT WHILE', () => {
+  assert.strictEqual(run(['10 GOTO 30', '20 WHILE 1', '30 WEND']), '?WEND WITHOUT WHILE ERROR IN 30\n');
+});
+
+test('editing a line re-pairs WEND with WHILE', () => {
+  const { out } = session([
+    '10 I=0',
+    '20 WHILE I<2: I=I+1',
+    '30 PRINT I;: WEND',
+    'RUN',
+    '20 PRINT "A";: WHILE I<2: I=I+1',
+    'RUN'
+  ]);
+  assert.match(out, /RUN\nA12$/);
+});
