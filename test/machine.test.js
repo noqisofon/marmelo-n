@@ -326,3 +326,165 @@ test('the function table supports optional and string arguments', () => {
     delete FUNCTIONS.TESTMID$;
   }
 });
+
+// ---- GOSUB / RETURN ----
+
+test('GOSUB runs a subroutine and RETURN comes back', () => {
+  assert.strictEqual(
+    run(['10 GOSUB 100', '20 PRINT "B"', '30 END', '100 PRINT "A"', '110 RETURN']),
+    'A\nB\n');
+});
+
+test('RETURN continues after the GOSUB on the same line', () => {
+  assert.strictEqual(
+    run(['10 GOSUB 100: PRINT "B": GOSUB 100: END', '100 PRINT "A";: RETURN']),
+    'AB\nA');
+});
+
+test('IF THEN GOSUB', () => {
+  assert.strictEqual(
+    run(['10 FOR I=1 TO 4: IF I=2 OR I=4 THEN GOSUB 100', '20 NEXT: END', '100 PRINT I;: RETURN']),
+    '24');
+});
+
+test('nested and recursive GOSUB', () => {
+  assert.strictEqual(
+    run(['10 N=3: GOSUB 100: END', '100 PRINT N;: IF N=0 THEN RETURN', '110 N=N-1: GOSUB 100: RETURN']),
+    '3210');
+});
+
+test('RETURN without GOSUB', () => {
+  assert.strictEqual(run(['10 RETURN']), '?RETURN WITHOUT GOSUB ERROR IN 10\n');
+});
+
+test('GOSUB to a missing line', () => {
+  assert.strictEqual(run(['10 GOSUB 99']), "?UNDEF'D STATEMENT ERROR IN 10\n");
+});
+
+test('runaway GOSUB runs out of memory', () => {
+  assert.strictEqual(run(['10 GOSUB 10']), '?OUT OF MEMORY ERROR IN 10\n');
+});
+
+test('RETURN drops FOR loops left open inside the subroutine', () => {
+  assert.strictEqual(
+    run(['10 FOR I=1 TO 2: GOSUB 100: NEXT I: END', '100 FOR J=1 TO 9: RETURN']),
+    '');
+  assert.strictEqual(
+    run(['10 GOSUB 100: NEXT', '100 FOR J=1 TO 9: RETURN']),
+    '?NEXT WITHOUT FOR ERROR IN 10\n');
+});
+
+test('NEXT inside a subroutine cannot see the caller\'s FOR (Applesoft)', () => {
+  assert.strictEqual(
+    run(['10 FOR I=1 TO 2: GOSUB 100', '100 NEXT I']),
+    '?NEXT WITHOUT FOR ERROR IN 100\n');
+});
+
+test('GOSUB works in direct mode', () => {
+  const { out } = session(['100 PRINT "SUB": RETURN', 'GOSUB 100: PRINT "BACK"']);
+  assert.match(out, /\nSUB\nBACK\n$/);
+});
+
+test('RUN forgets pending RETURNs', () => {
+  const { out } = session(['10 GOSUB 100', '100 END', 'RUN', '100 RETURN', 'RUN 100']);
+  assert.match(out, /RUN 100\n\?RETURN WITHOUT GOSUB ERROR IN 100\n$/);
+});
+
+// ---- DIM / 配列 ----
+
+test('DIM makes an array from 0 to N', () => {
+  assert.strictEqual(
+    run(['10 DIM A(3)', '20 FOR I=0 TO 3: A(I)=I*I: NEXT', '30 FOR I=3 TO 0 STEP -1: PRINT A(I);" ";: NEXT']),
+    '9 4 1 0 ');
+});
+
+test('arrays start as 0 or empty strings', () => {
+  assert.strictEqual(direct('DIM A(2),B$(2): PRINT A(1);"[";B$(1);"]"'), '0[]\n');
+});
+
+test('two-dimensional and string arrays', () => {
+  assert.strictEqual(
+    run(['10 DIM B(2,3), N$(2)', '20 B(1,2)=12: B(2,1)=21: LET N$(2)="MARMELO"',
+      '30 PRINT B(1,2);B(2,1);B(2,2);N$(2)']),
+    '12210MARMELO\n');
+});
+
+test('an array and a plain variable with the same name are different', () => {
+  assert.strictEqual(direct('A=1: A(1)=2: PRINT A;A(1)'), '12\n');
+});
+
+test('subscripts are truncated', () => {
+  assert.strictEqual(direct('A(2)=5: PRINT A(2.9)'), '5\n');
+});
+
+test('arrays used without DIM go up to 10 (Applesoft)', () => {
+  assert.strictEqual(direct('A(10)=1: PRINT A(10)'), '1\n');
+  assert.strictEqual(direct('B(1,10)=1: PRINT B(1,10)'), '1\n');
+  assert.strictEqual(direct('A(11)=1'), '?BAD SUBSCRIPT ERROR\n');
+});
+
+test('subscript out of range', () => {
+  assert.strictEqual(run(['10 DIM A(5)', '20 PRINT A(6)']), '?BAD SUBSCRIPT ERROR IN 20\n');
+  assert.strictEqual(run(['10 DIM A(5)', '20 PRINT A(1,1)']), '?BAD SUBSCRIPT ERROR IN 20\n');
+});
+
+test('negative subscripts are illegal quantities', () => {
+  assert.strictEqual(direct('PRINT A(-1)'), '?ILLEGAL QUANTITY ERROR\n');
+  assert.strictEqual(direct('DIM A(-1)'), '?ILLEGAL QUANTITY ERROR\n');
+});
+
+test('DIM twice is an error, also after automatic DIM', () => {
+  assert.strictEqual(run(['10 DIM A(5)', '20 DIM A(5)']), "?REDIM'D ARRAY ERROR IN 20\n");
+  assert.strictEqual(run(['10 A(1)=1', '20 DIM A(5)']), "?REDIM'D ARRAY ERROR IN 20\n");
+});
+
+test('huge arrays run out of memory', () => {
+  assert.strictEqual(direct('DIM A(30000,30000)'), '?OUT OF MEMORY ERROR\n');
+});
+
+test('array type mismatch', () => {
+  assert.strictEqual(direct('A(1)="X"'), '?TYPE MISMATCH ERROR\n');
+  assert.strictEqual(direct('A$(1)=1'), '?TYPE MISMATCH ERROR\n');
+});
+
+test('functions cannot be assigned to', () => {
+  assert.strictEqual(direct('INT(1)=5'), '?SYNTAX ERROR\n');
+});
+
+test('RUN clears arrays', () => {
+  const { out } = session(['10 DIM A(5): PRINT A(1)', 'A(1)=7', 'RUN']);
+  assert.match(out, /RUN\n0\n$/);
+});
+
+test('INPUT into array elements', () => {
+  assert.strictEqual(
+    run(['10 FOR I=1 TO 2: INPUT A(I): NEXT', '20 PRINT A(1)+A(2)'], { inputs: ['3', '4'] }),
+    '?3\n?4\n7\n');
+  assert.strictEqual(
+    run(['10 DIM A(1)', '20 INPUT A(5)'], { inputs: ['3'] }),
+    '?3\n?BAD SUBSCRIPT ERROR IN 20\n');
+});
+
+test('a small program with GOSUB and arrays', () => {
+  const program = [
+    '10 DIM S(4)',
+    '20 FOR I=1 TO 4: S(I)=INT(RND(1)*6)+1: NEXT',
+    '30 GOSUB 100',
+    '40 PRINT "TOTAL ";T',
+    '50 END',
+    '100 REM *** GOKEI ***',
+    '110 T=0: FOR I=1 TO 4: T=T+S(I): NEXT',
+    '120 RETURN'
+  ];
+  assert.strictEqual(run(program, { random: () => 0.5 }), 'TOTAL 16\n');
+});
+
+test('function names cannot be DIMmed', () => {
+  assert.strictEqual(direct('DIM INT(5)'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('DIM A(1),RND(2): PRINT A(1)'), '?SYNTAX ERROR\n');
+});
+
+test('INPUT into a function name fails before asking', () => {
+  assert.strictEqual(run(['10 INPUT INT(1)'], { inputs: ['5'] }), '?SYNTAX ERROR IN 10\n');
+  assert.strictEqual(run(['10 LET INT(1)=5']), '?SYNTAX ERROR IN 10\n');
+});

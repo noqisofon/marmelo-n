@@ -18,6 +18,14 @@
   var TAB_WIDTH = 16;
   var DIRECT = -1; // pc.line がこれなら直接モードの文を実行中
 
+  // GOSUB の入れ子の上限。本物の Applesoft はスタックが小さく、深く入れ子にすると ?OUT OF MEMORY になる。
+  // Marmelo は大きめに余裕をもたせる（本物で動くプログラムはそのまま動く）。
+  var MAX_GOSUB_DEPTH = 1000;
+  // 配列の要素数の合計の上限。超えると ?OUT OF MEMORY。
+  var MAX_ARRAY_ELEMENTS = 1000000;
+  // DIM しないで使った配列は、各次元 0〜10 で自動的に確保される（Applesoft と同じ）。
+  var AUTO_DIM_SIZE = 11;
+
   // ---- 数値の表示（Applesoft 風: 0.5 は .5、有効数字 9 桁）----
 
   function formatNumber(n) {
@@ -77,7 +85,10 @@
 
   Machine.prototype.clearVariables = function () {
     this.vars = {};
+    this.arrays = {};       // 配列名 -> { dims: [各次元の要素数], data: [] }
+    this.arrayElements = 0; // 確保済みの要素数の合計
     this.forStack = [];
+    this.gosubStack = [];   // { line, stmt, direct, forDepth }
   };
 
   // ---- 出力 ----
@@ -231,7 +242,7 @@
     REM: function () {},
 
     LET: function (s) {
-      this.assign(s.name, this.evaluate(s.expr));
+      this.assignTarget(s, this.evaluate(s.expr));
     },
 
     PRINT: function (s) {
@@ -267,13 +278,43 @@
       this.jumpTo(s.line);
     },
 
+    GOSUB: function (s) {
+      if (this.gosubStack.length >= MAX_GOSUB_DEPTH) throw new BasicError('OUT OF MEMORY');
+      var frame = {
+        line: this.pc.line, stmt: this.pc.stmt, direct: this.direct,
+        forDepth: this.forStack.length
+      };
+      this.jumpTo(s.line);
+      this.gosubStack.push(frame);
+    },
+
+    RETURN: function () {
+      var frame = this.gosubStack.pop();
+      if (!frame) throw new BasicError('RETURN WITHOUT GOSUB');
+      // サブルーチンの中で始めて閉じていない FOR は捨てる（Applesoft と同じ）
+      this.forStack.length = frame.forDepth;
+      if (frame.line === DIRECT) this.direct = frame.direct;
+      this.pc = { line: frame.line, stmt: frame.stmt };
+    },
+
+    DIM: function (s) {
+      for (var i = 0; i < s.arrays.length; i++) {
+        var a = s.arrays[i];
+        checkArrayName(a.name);
+        if (Object.prototype.hasOwnProperty.call(this.arrays, a.name)) throw new BasicError("REDIM'D ARRAY");
+        var dims = [];
+        for (var j = 0; j < a.dims.length; j++) dims.push(this.evaluateSubscript(a.dims[j]) + 1);
+        this.createArray(a.name, dims);
+      }
+    },
+
     FOR: function (s) {
       var from = this.evaluateNumber(s.from);
       var to = this.evaluateNumber(s.to);
       var step = s.step ? this.evaluateNumber(s.step) : 1;
       this.assign(s.name, from);
-      // 同じ変数の FOR がすでにあれば、それより上ごと捨てる
-      for (var i = this.forStack.length - 1; i >= 0; i--) {
+      // 同じ変数の FOR がすでにあれば、それより上ごと捨てる（いまのサブルーチンの中だけ探す）
+      for (var i = this.forStack.length - 1; i >= this.forBase(); i--) {
         if (this.forStack[i].name === s.name) {
           this.forStack.length = i;
           break;
@@ -302,7 +343,11 @@
 
     INPUT: function (s) {
       if (this.pc.line === DIRECT) throw new BasicError('ILLEGAL DIRECT');
-      this.inputRequest = { prompt: s.prompt, names: s.names, values: [] };
+      // INPUT INT(1) のような代入先は、入力させる前にはじく
+      for (var i = 0; i < s.targets.length; i++) {
+        if (s.targets[i].subs) checkArrayName(s.targets[i].name);
+      }
+      this.inputRequest = { prompt: s.prompt, targets: s.targets, values: [] };
       this.promptForInput(s.prompt !== null ? s.prompt : '?');
     },
 
@@ -339,8 +384,14 @@
     }
   };
 
+  // いまのサブルーチンが始まったときの FOR の深さ。それより下の FOR は NEXT から見えない。
+  Machine.prototype.forBase = function () {
+    var g = this.gosubStack;
+    return g.length ? g[g.length - 1].forDepth : 0;
+  };
+
   Machine.prototype.findForFrame = function (name) {
-    for (var i = this.forStack.length - 1; i >= 0; i--) {
+    for (var i = this.forStack.length - 1; i >= this.forBase(); i--) {
       if (name === null || this.forStack[i].name === name) {
         this.forStack.length = i + 1;
         return this.forStack[i];
@@ -358,8 +409,8 @@
     var req = this.inputRequest;
     var parts = text.split(',');
     var values = [];
-    for (var i = 0; i < parts.length && req.values.length + values.length < req.names.length; i++) {
-      var name = req.names[req.values.length + values.length];
+    for (var i = 0; i < parts.length && req.values.length + values.length < req.targets.length; i++) {
+      var name = req.targets[req.values.length + values.length].name;
       var raw = parts[i].trim();
       if (isStringName(name)) {
         values.push(raw.charAt(0) === '"' ? raw.slice(1).replace(/"$/, '') : raw);
@@ -374,11 +425,19 @@
     }
 
     for (var j = 0; j < values.length; j++) {
-      this.assign(req.names[req.values.length + j], values[j]);
+      try {
+        this.assignTarget(req.targets[req.values.length + j], values[j]);
+      } catch (e) {
+        // 添字が範囲外など。INPUT 待ちから実行中に戻してから行番号つきで報告する。
+        this.inputRequest = null;
+        this.state = 'running';
+        this.reportError(e);
+        return;
+      }
     }
     req.values = req.values.concat(values);
 
-    if (req.values.length < req.names.length) {
+    if (req.values.length < req.targets.length) {
       this.promptForInput('??');
       return;
     }
@@ -392,6 +451,64 @@
   Machine.prototype.assign = function (name, value) {
     if (isStringName(name) !== (typeof value === 'string')) throw new BasicError('TYPE MISMATCH');
     this.vars[name] = value;
+  };
+
+  // LET や INPUT の代入先（{ name, subs }）に代入する。
+  Machine.prototype.assignTarget = function (target, value) {
+    if (!target.subs) {
+      this.assign(target.name, value);
+      return;
+    }
+    checkArrayName(target.name); // INT(1)=5 など
+    if (isStringName(target.name) !== (typeof value === 'string')) throw new BasicError('TYPE MISMATCH');
+    var ref = this.elementRef(target.name, target.subs);
+    ref.array.data[ref.index] = value;
+  };
+
+  // ---- 配列 ----
+
+  // 関数の名前は配列として DIM したり代入したりできない（DIM INT(5)、INT(1)=5、INPUT INT(1)）。
+  // parser は関数表を知らないので、ここで実行時に調べる。
+  function checkArrayName(name) {
+    if (Object.prototype.hasOwnProperty.call(FUNCTIONS, name)) throw new BasicError('SYNTAX');
+  }
+
+  Machine.prototype.createArray = function (name, dims) {
+    var size = 1;
+    for (var i = 0; i < dims.length; i++) size *= dims[i];
+    if (this.arrayElements + size > MAX_ARRAY_ELEMENTS) throw new BasicError('OUT OF MEMORY');
+    var data = new Array(size);
+    var empty = isStringName(name) ? '' : 0;
+    for (var j = 0; j < size; j++) data[j] = empty;
+    this.arrayElements += size;
+    this.arrays[name] = { dims: dims, data: data };
+    return this.arrays[name];
+  };
+
+  // 添字や DIM の大きさ。小数は切り捨て、負や 32767 を超えるものは ?ILLEGAL QUANTITY。
+  Machine.prototype.evaluateSubscript = function (expr) {
+    var v = Math.trunc(this.evaluateNumber(expr));
+    if (v < 0 || v > 32767) throw new BasicError('ILLEGAL QUANTITY');
+    return v;
+  };
+
+  // 配列の要素の場所 { array, index } を返す。DIM されていなければ各次元 11 個で作る。
+  Machine.prototype.elementRef = function (name, subExprs) {
+    var subs = [];
+    for (var i = 0; i < subExprs.length; i++) subs.push(this.evaluateSubscript(subExprs[i]));
+    var array = Object.prototype.hasOwnProperty.call(this.arrays, name) ? this.arrays[name] : null;
+    if (!array) {
+      var dims = [];
+      for (var d = 0; d < subs.length; d++) dims.push(AUTO_DIM_SIZE);
+      array = this.createArray(name, dims);
+    }
+    if (subs.length !== array.dims.length) throw new BasicError('BAD SUBSCRIPT');
+    var index = 0;
+    for (var k = 0; k < subs.length; k++) {
+      if (subs[k] >= array.dims[k]) throw new BasicError('BAD SUBSCRIPT');
+      index = index * array.dims[k] + subs[k];
+    }
+    return { array: array, index: index };
   };
 
   Machine.prototype.lookup = function (name) {
@@ -414,7 +531,10 @@
         var x = this.evaluateNumber(e.e);
         return e.op === '-' ? -x : (x === 0 ? 1 : 0);
       case 'bin': return this.evaluateBinary(e);
-      case 'call': return this.callFunction(e);
+      case 'call':
+        if (FUNCTIONS[e.name]) return this.callFunction(e);
+        var ref = this.elementRef(e.name, e.args);
+        return ref.array.data[ref.index];
     }
     throw new BasicError('SYNTAX');
   };
@@ -488,7 +608,6 @@
 
   Machine.prototype.callFunction = function (e) {
     var def = FUNCTIONS[e.name];
-    if (!def) throw new BasicError('SYNTAX');
     var min = def.min !== undefined ? def.min : def.args.length;
     if (e.args.length < min || e.args.length > def.args.length) throw new BasicError('SYNTAX');
     var args = [];

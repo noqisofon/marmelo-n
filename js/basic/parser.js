@@ -4,12 +4,13 @@
 //
 // 文の形:
 //   { type: 'PRINT', items: [{ expr } | { sep: ';' | ',' }] }
-//   { type: 'LET', name, expr }
+//   { type: 'LET', name, subs, expr }           subs は配列要素なら添字の式の配列、普通の変数なら null
 //   { type: 'IF', cond }
-//   { type: 'GOTO', line }
+//   { type: 'GOTO', line } { type: 'GOSUB', line } { type: 'RETURN' }
+//   { type: 'DIM', arrays: [{ name, dims }] }    dims は大きさの式の配列
 //   { type: 'FOR', name, from, to, step }       step は省略時 null
 //   { type: 'NEXT', names }                      names は空配列のこともある
-//   { type: 'INPUT', prompt, names }             prompt は省略時 null
+//   { type: 'INPUT', prompt, targets }           prompt は省略時 null、targets は [{ name, subs }]
 //   { type: 'END' } { type: 'REM' } { type: 'NEW' }
 //   { type: 'LIST', from, to }                   from/to は省略時 null
 //   { type: 'RUN', line }                        line は省略時 null
@@ -17,6 +18,7 @@
 // 式の形:
 //   { k: 'num', v } { k: 'str', v } { k: 'var', name }
 //   { k: 'un', op, e } { k: 'bin', op, l, r } { k: 'call', name, args }
+//   'call' は関数呼び出しか配列要素。どちらかは実行時に関数表を見て決める（A(1) も INT(1) も同じ形）。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
     module.exports = factory(require('./errors.js'), require('./lexer.js'));
@@ -94,7 +96,14 @@
         this.parseIf(stmts);
         return;
       case 'GOTO':
-        stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
+      case 'GOSUB':
+        stmts.push({ type: t.value, line: this.parseLineNumber() });
+        return;
+      case 'RETURN':
+        stmts.push({ type: 'RETURN' });
+        return;
+      case 'DIM':
+        stmts.push(this.parseDim());
         return;
       case 'FOR':
         stmts.push(this.parseFor());
@@ -131,10 +140,36 @@
     return t.value;
   };
 
-  Parser.prototype.parseAssignment = function () {
+  // 代入先: A / A$ / A(I) / A$(I,J)
+  Parser.prototype.parseTarget = function () {
     var name = this.expect('id').value;
+    var subs = this.accept('op', '(') ? this.parseExprList() : null;
+    return { name: name, subs: subs };
+  };
+
+  // '(' の後ろの「式, 式, …)」を読む。
+  Parser.prototype.parseExprList = function () {
+    var list = [this.parseExpr()];
+    while (this.accept('op', ',')) list.push(this.parseExpr());
+    this.expect('op', ')');
+    return list;
+  };
+
+  Parser.prototype.parseAssignment = function () {
+    var target = this.parseTarget();
     this.expect('op', '=');
-    return { type: 'LET', name: name, expr: this.parseExpr() };
+    return { type: 'LET', name: target.name, subs: target.subs, expr: this.parseExpr() };
+  };
+
+  // DIM A(10), B$(3,4)
+  Parser.prototype.parseDim = function () {
+    var arrays = [];
+    do {
+      var name = this.expect('id').value;
+      this.expect('op', '(');
+      arrays.push({ name: name, dims: this.parseExprList() });
+    } while (this.accept('op', ','));
+    return { type: 'DIM', arrays: arrays };
   };
 
   Parser.prototype.parsePrint = function () {
@@ -192,9 +227,9 @@
       prompt = this.next().value;
       this.expect('op', ';');
     }
-    var names = [this.expect('id').value];
-    while (this.accept('op', ',')) names.push(this.expect('id').value);
-    return { type: 'INPUT', prompt: prompt, names: names };
+    var targets = [this.parseTarget()];
+    while (this.accept('op', ',')) targets.push(this.parseTarget());
+    return { type: 'INPUT', prompt: prompt, targets: targets };
   };
 
   // LIST / LIST 10 / LIST 10-50 / LIST 10- / LIST -50（',' も可）
@@ -288,12 +323,7 @@
     if (t.type === 'num') return { k: 'num', v: t.value };
     if (t.type === 'str') return { k: 'str', v: t.value };
     if (t.type === 'id') {
-      if (this.accept('op', '(')) {
-        var args = [this.parseExpr()];
-        while (this.accept('op', ',')) args.push(this.parseExpr());
-        this.expect('op', ')');
-        return { k: 'call', name: t.value, args: args };
-      }
+      if (this.accept('op', '(')) return { k: 'call', name: t.value, args: this.parseExprList() };
       return { k: 'var', name: t.value };
     }
     if (t.type === 'op' && t.value === '(') {
