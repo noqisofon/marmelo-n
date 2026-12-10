@@ -34,12 +34,19 @@
     tone(ac, 1500, t + 0.08, 0.10); // ポッ
   }
 
-  // PRINT CHR$(7) のベル。
+  // PRINT CHR$(7) のベル。実機は鳴っている間 CPU が止まるので、続けて鳴らすと 1 回ずつ順番に鳴る。
+  // ここでは前のベルが鳴り終わってから次を鳴らすように予約する。
+  var BELL_LENGTH = 0.1;
+  var BELL_GAP = 0.02;
+  var bellFree = 0; // 次のベルを鳴らせる時刻
+
   function bell() {
     var ac = audioContext();
     if (!ac) return;
     if (ac.state === 'suspended') ac.resume();
-    tone(ac, 1000, ac.currentTime + 0.02, 0.1);
+    var start = Math.max(ac.currentTime + 0.02, bellFree);
+    tone(ac, 1000, start, BELL_LENGTH);
+    bellFree = start + BELL_LENGTH + BELL_GAP;
   }
 
   root.Marmelo = root.Marmelo || {};

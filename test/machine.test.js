@@ -668,3 +668,21 @@ test('a program that reverses a string', () => {
     '50 PRINT B$'
   ]), 'OLEMRAM\n');
 });
+
+test('string literals longer than 255 characters are STRING TOO LONG', () => {
+  assert.strictEqual(direct('A$="' + 'X'.repeat(256) + '"'), '?STRING TOO LONG ERROR\n');
+  assert.strictEqual(direct('PRINT LEN("' + 'X'.repeat(255) + '")'), '255\n');
+});
+
+test('INPUT of more than 255 characters is STRING TOO LONG', () => {
+  const out = run(['10 INPUT A$', '20 PRINT LEN(A$)'], { inputs: ['X'.repeat(300)] });
+  assert.match(out, /\?STRING TOO LONG ERROR IN 10\n/);
+});
+
+test('text before CHR$(7) is written before the bell rings', () => {
+  const events = [];
+  const m = new Machine({ write: (s) => events.push(s), bell: () => events.push('<BELL>') });
+  m.enter('PRINT "HELLO";CHR$(7);"!"');
+  while (m.state === 'running') m.step(100);
+  assert.deepStrictEqual(events.join('|'), 'HELLO|<BELL>|!|\n');
+});

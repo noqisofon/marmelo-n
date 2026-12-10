@@ -107,6 +107,9 @@
       if (code === 10 || code === 13) {
         c = '\n';
       } else if (code === 7) {
+        // ベルの前の文字を先に出してから鳴らす
+        if (out !== '') this.write(out);
+        out = '';
         this.bell();
         continue;
       } else if (code < 32 || code === 127) {
@@ -484,6 +487,8 @@
 
   // LET や INPUT の代入先（{ name, subs }）に代入する。
   Machine.prototype.assignTarget = function (target, value) {
+    // INPUT で長い文字列を打ったときなど。
+    if (typeof value === 'string' && value.length > MAX_STRING) throw new BasicError('STRING TOO LONG');
     if (!target.subs) {
       this.assign(target.name, value);
       return;
@@ -554,7 +559,9 @@
   Machine.prototype.evaluate = function (e) {
     switch (e.k) {
       case 'num': return e.v;
-      case 'str': return e.v;
+      case 'str':
+        if (e.v.length > MAX_STRING) throw new BasicError('STRING TOO LONG');
+        return e.v;
       case 'var': return this.lookup(e.name);
       case 'un':
         var x = this.evaluateNumber(e.e);
