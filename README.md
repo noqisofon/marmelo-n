@@ -6,6 +6,26 @@ Apple II のエミュレーターのようなそうじゃないようななに�
 `index.html` をブラウザで開くだけです（ビルド不要）。
 画面をクリックするかキーを押すと電源が入り、ピポッと鳴って `MARMELO /\/` と `(C) 1979 MARMELO COMPUTER` が出ます。
 
+## 収録ソフト
+
+ディスクにはソフトが入っています。`CATALOG` で一覧を出し、`RUN 名前` で読み込んで動かします（`LOAD 名前` は読み込むだけ）。
+
+```
+]CATALOG
+
+DISK VOLUME 254
+
+ A 019 KINTARO1
+ A 020 KINTARO2
+ A 020 KINTARO3
+
+]RUN KINTARO1
+```
+
+- **金太郎飴探偵**（`KINTARO1`〜`KINTARO3`）: どこを切っても同じ顔の探偵 ADV。番号キーでコマンドを選び、証拠を集めて犯人を当てます。3 回まちがえるとクビ。エンジンは全話共通で、話ごとに違うのは `DATA` に書いたシナリオだけ（`disk/kintaro.js`）。新しい話は `episode('KINTARO4', ...)` を 1 つ足せばできます
+
+収録ソフトは `disk/` の下の JS ファイルが `Marmelo.Disk.add(名前, 行の配列)` で登録し、`index.html` で読み込みます。
+
 ## Marmelo BASIC
 
 `]` プロンプトで行番号つきの行を打つとプログラムとして保存され、番号なしの行はすぐ実行されます。
@@ -58,7 +78,10 @@ RUN
 いまわかるもの:
 
 - コマンド: `RUN [行]` `LIST [n][-m]` `NEW`、行番号だけ打つとその行を消す
+- ディスク（DOS 3.3 風）: `CATALOG`、`LOAD 名前`、`RUN 名前`（`"名前"` とクォートしてもいい）。プログラムの中から `RUN 名前` で別のソフトに切り替えられる。ないときは `FILE NOT FOUND`
 - 文: `PRINT`（`;` `,`）、`LET`（省略可）、`IF … THEN 文|行`、`IF … GOTO 行`、`GOTO`、`GOSUB 行` / `RETURN`、`ON X GOTO|GOSUB 行,行,…`、`FOR … TO … STEP`、`NEXT [I,J]`、`DIM A(10),B$(3,4)`、`INPUT ["見出し";] A,B$,C(I)`、`END`、`REM`、`:` で 1 行に複数
+- `DATA 1, "A,B", ABC` / `READ A, B$, C$` / `RESTORE`。`DATA` はクォートの外の `:` までをそのまま項目として読む。数の変数に数でない項目を読むと DATA の行の `?SYNTAX ERROR`、項目がなくなると `?OUT OF DATA`。`RUN` すると先頭の `DATA` から読み直す
+- `HOME` で画面を消す。`GET A$` でキーを 1 つ待つ（Enter 不要、画面に出ない。Enter は `CHR$(13)`、矢印キーは Apple IIe と同じ番号）。`GET N` は数字キーならその数、それ以外は `?SYNTAX ERROR`。`GET` は直接モードでは使えない
 - 式: `+ - * / ^`、`= <> < > <= >=`、`AND OR NOT`、数値変数 `A`、文字列変数 `A$`
 - 配列: `DIM A(N)` で添字 0〜N。DIM しないで使うと各次元 0〜10 で自動的にできる。何次元でも可。`A` と `A(1)` は別物
 - 関数: `RND(x)` `INT(x)` `ABS(x)`
@@ -94,7 +117,8 @@ RUN
 - `GOSUB` の入れ子は 1000 段まで（本物はスタックが小さく、深く入れ子にすると `?OUT OF MEMORY`）。配列の要素は合計 100 万個まで
 - `ON X GOTO 100,200,ZZ` のように行番号の並びに誤りがあると、どれが選ばれても `?SYNTAX ERROR` です（本物は選ばれた番号より後ろを読まないので、手前が選ばれれば通る）
 - `WEND` は書いた位置で組になる `WHILE` に戻ります（GW-BASIC は「いちばん最近に実行した `WHILE`」に戻るので、内側のループを `GOTO` で抜けると外側の `WEND` が内側に戻ってしまう）。そのため `GOTO` で `WHILE` を抜けても大丈夫です。逆に、`WHILE` を通らずに `GOTO` でループの中に飛び込むと `?WEND WITHOUT WHILE` になります
-- `ELSE` `WHILE` `WEND` `ELSEIF` `SUB` `CALL` `LOCAL` `EXIT` はキーワードなので変数名には使えません（後期版で増えたキーワード）
+- `ELSE` `WHILE` `WEND` `ELSEIF` `SUB` `CALL` `LOCAL` `EXIT` はキーワードなので変数名には使えません（後期版で増えたキーワード）。`CATALOG` `LOAD` も同じです（本物では DOS が行を横取りするので BASIC のキーワードではない）
+- ディスクのファイル名は英数字だけです（本物の DOS 3.3 は空白や記号も使える）。`CATALOG` の容量（セクタ数）はそれらしく計算した値です
 - `CALL` は `SUB` を呼ぶ文です。本物の `CALL -936` のような機械語の呼び出しはまだなく、`CALL` の後ろが名前でなければ `?SYNTAX ERROR` です
 - `NOT` は比較より弱く結びつきます。`IF NOT X = 5` は `NOT (X = 5)` と読みます（本物は `(NOT X) = 5`）。そのため `PRINT NOT 1 + 1` は本物だと 1、Marmelo だと 0 です
 

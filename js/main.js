@@ -16,7 +16,12 @@
   var powered = false;
   var running = false;
 
-  var machine = new root.Marmelo.Machine({ write: write, bell: root.Marmelo.Beep.bell });
+  var machine = new root.Marmelo.Machine({
+    write: write,
+    bell: root.Marmelo.Beep.bell,
+    home: home,
+    disk: root.Marmelo.Disk
+  });
 
   // ---- 画面 ----
 
@@ -35,6 +40,12 @@
       }
     }
     if (lines.length > ROWS) lines.splice(0, lines.length - ROWS);
+  }
+
+  // HOME: 画面を消してカーソルを左上へ
+  function home() {
+    lines = [];
+    current = '';
   }
 
   function render() {
@@ -94,6 +105,18 @@
     if (!running) pump();
   }
 
+  // GET で読める文字キー以外のキー（Apple IIe のキーボードの番号）
+  var KEYS = {
+    Enter: '\r',
+    Backspace: '\b',
+    ArrowLeft: '\b',
+    ArrowRight: String.fromCharCode(21),
+    ArrowUp: String.fromCharCode(11),
+    ArrowDown: '\n',
+    Escape: String.fromCharCode(27),
+    Tab: '\t'
+  };
+
   document.addEventListener('keydown', function (e) {
     if (!powered) {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -109,6 +132,16 @@
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (machine.state === 'running') return;
+
+    // GET 待ち: 1 キーをそのまま渡す（画面には出さない）
+    if (machine.state === 'key') {
+      var ch = KEYS[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : null);
+      if (ch === null) return;
+      e.preventDefault();
+      machine.key(ch);
+      if (!running) pump();
+      return;
+    }
 
     if (e.key === 'Enter') {
       e.preventDefault();

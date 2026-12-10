@@ -26,7 +26,10 @@
 //   { type: 'INPUT', prompt, targets }           prompt は省略時 null、targets は [{ name, subs }]
 //   { type: 'END' } { type: 'REM' } { type: 'NEW' }
 //   { type: 'LIST', from, to }                   from/to は省略時 null
-//   { type: 'RUN', line }                        line は省略時 null
+//   { type: 'RUN', line, file }                  line は省略時 null。RUN 名前 なら file にディスクの名前
+//   { type: 'DATA', items: [{ text, quoted }] } { type: 'READ', targets } { type: 'RESTORE' }
+//   { type: 'HOME' } { type: 'GET', target }     target は { name, subs }
+//   { type: 'CATALOG' } { type: 'LOAD', file }
 //
 // 式の形:
 //   { k: 'num', v } { k: 'str', v } { k: 'var', name }
@@ -89,6 +92,34 @@
     matchElses(stmts);
     return stmts;
   };
+
+  // DATA の生の文字列を項目に分ける。',' で区切り、クォートで囲んだ項目は ',' や ':' を含められる。
+  // クォートなしの項目は前後の空白を取る。
+  function splitData(raw) {
+    var items = [];
+    var i = 0;
+    for (;;) {
+      while (raw.charAt(i) === ' ') i++;
+      var item;
+      if (raw.charAt(i) === '"') {
+        var end = raw.indexOf('"', i + 1);
+        if (end === -1) end = raw.length;
+        item = { text: raw.slice(i + 1, end), quoted: true };
+        i = end + 1;
+        // 閉じクォートの後ろは次の ',' まで読み捨てる
+        while (i < raw.length && raw.charAt(i) !== ',') i++;
+      } else {
+        var comma = raw.indexOf(',', i);
+        if (comma === -1) comma = raw.length;
+        item = { text: raw.slice(i, comma).trim(), quoted: false };
+        i = comma;
+      }
+      items.push(item);
+      if (i >= raw.length) break;
+      i++; // ','
+    }
+    return items;
+  }
 
   var BLOCK_TYPES = { ELSEIF: true, ENDIF: true, SUB: true, ENDSUB: true };
 
@@ -213,10 +244,41 @@
         stmts.push(this.parseList());
         return;
       case 'RUN':
-        stmts.push({ type: 'RUN', line: this.is('num') ? this.parseLineNumber() : null });
+        if (this.is('id') || this.is('str')) {
+          stmts.push({ type: 'RUN', line: null, file: this.parseFileName() });
+        } else {
+          stmts.push({ type: 'RUN', line: this.is('num') ? this.parseLineNumber() : null, file: null });
+        }
+        return;
+      case 'LOAD':
+        stmts.push({ type: 'LOAD', file: this.parseFileName() });
+        return;
+      case 'CATALOG':
+      case 'HOME':
+      case 'RESTORE':
+        stmts.push({ type: t.value });
+        return;
+      case 'DATA':
+        stmts.push({ type: 'DATA', items: splitData(this.expect('data').value) });
+        return;
+      case 'READ':
+        var targets = [this.parseTarget()];
+        while (this.accept('op', ',')) targets.push(this.parseTarget());
+        stmts.push({ type: 'READ', targets: targets });
+        return;
+      case 'GET':
+        stmts.push({ type: 'GET', target: this.parseTarget() });
         return;
     }
     throw new BasicError('SYNTAX');
+  };
+
+  // ディスクのファイル名: KINTARO1 か "KINTARO1"。大文字で返す。
+  Parser.prototype.parseFileName = function () {
+    var t = this.is('str') ? this.next() : this.expect('id');
+    var name = t.value.trim().toUpperCase();
+    if (name === '') throw new BasicError('SYNTAX');
+    return name;
   };
 
   Parser.prototype.parseLineNumber = function () {
@@ -494,5 +556,21 @@
     return tokens.some(function (t) { return t.type === 'kw' && words.indexOf(t.value) !== -1; });
   }
 
-  return { parseLine: parseLine, mentions: mentions, MAX_LINE: MAX_LINE };
+  // 行に書かれた DATA の項目を全部返す。READ の下調べ用で、構文に誤りのある行からも拾う
+  // （Applesoft も DATA を探すときは行を実行しない）。字句解析でつまずく行は何もないことにする。
+  function dataIn(src) {
+    var tokens;
+    try {
+      tokens = Lexer.tokenize(src);
+    } catch (e) {
+      return [];
+    }
+    var items = [];
+    tokens.forEach(function (t) {
+      if (t.type === 'data') items = items.concat(splitData(t.value));
+    });
+    return items;
+  }
+
+  return { parseLine: parseLine, dataIn: dataIn, mentions: mentions, splitData: splitData, MAX_LINE: MAX_LINE };
 });
