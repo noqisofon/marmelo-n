@@ -1,39 +1,75 @@
 // 40x24 のテキスト画面、起動シーケンス、キー入力。
+// BASIC の実行は Marmelo.Machine に任せ、ここは画面とキーボードだけを受け持つ。
 (function (root) {
   'use strict';
 
   var COLS = 40;
   var ROWS = 24;
   var PROMPT = ']';
+  var MAX_INPUT = 239;        // Applesoft と同じく 1 行 239 文字まで
+  var STEPS_PER_FRAME = 2000; // 1 フレームで実行する文の数
 
   var screenEl = document.getElementById('screen');
-  var lines = [];
+  var lines = [];   // 確定した行
+  var current = ''; // カーソルのある行（途中まで書かれている）
   var input = '';
   var powered = false;
+  var running = false;
+
+  var machine = new root.Marmelo.Machine({ write: write });
+
+  // ---- 画面 ----
+
+  function write(text) {
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charAt(i);
+      if (c === '\n') {
+        lines.push(current);
+        current = '';
+      } else {
+        current += c;
+        if (current.length === COLS) {
+          lines.push(current);
+          current = '';
+        }
+      }
+    }
+    if (lines.length > ROWS) lines.splice(0, lines.length - ROWS);
+  }
 
   function render() {
     var view = lines.slice();
-    if (powered) {
-      view.push(PROMPT + input + '█');
-    }
-    while (view.length > ROWS) view.shift();
+    var tail = current;
+    if (powered && machine.state !== 'running') tail += input + '█';
+    for (var i = 0; i < tail.length; i += COLS) view.push(tail.slice(i, i + COLS));
+    if (tail.length % COLS === 0) view.push('');
+    if (view.length > ROWS) view = view.slice(view.length - ROWS);
     screenEl.textContent = view.join('\n');
-  }
-
-  function println(text) {
-    text = text || '';
-    if (text === '') {
-      lines.push('');
-    }
-    for (var i = 0; i < text.length; i += COLS) {
-      lines.push(text.slice(i, i + COLS));
-    }
-    while (lines.length > ROWS) lines.shift();
   }
 
   function center(text) {
     var pad = Math.max(0, Math.floor((COLS - text.length) / 2));
     return new Array(pad + 1).join(' ') + text;
+  }
+
+  function showPrompt() {
+    if (current !== '') write('\n');
+    write(PROMPT);
+  }
+
+  // ---- 実行 ----
+
+  // 実行中は 1 フレームずつ進める。止まったらプロンプトを出す。
+  function pump() {
+    machine.step(STEPS_PER_FRAME);
+    if (machine.state === 'running') {
+      running = true;
+      root.requestAnimationFrame(pump);
+    } else {
+      running = false;
+      if (machine.state === 'ready') showPrompt();
+    }
+    render();
   }
 
   function powerOn() {
@@ -42,27 +78,43 @@
     document.body.classList.add('on');
     root.Marmelo.Beep.bootBeep();
     lines = [];
-    println(center('MARMELO /\\/'));
-    println('');
+    current = '';
+    write(center('MARMELO /\\/') + '\n\n');
+    showPrompt();
     render();
   }
 
   function enter() {
-    var cmd = input;
+    var text = input;
     input = '';
-    println(PROMPT + cmd);
-    var out = root.Marmelo.Basic.execute(cmd);
-    for (var i = 0; i < out.length; i++) println(out[i]);
-    render();
+    write(text + '\n');
+    machine.enter(text);
+    if (!running) pump();
+  }
+
+  function interrupt() {
+    if (machine.state === 'ready') return;
+    input = '';
+    machine.interrupt();
+    if (!running) pump();
   }
 
   document.addEventListener('keydown', function (e) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (!powered) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
       powerOn();
       return;
     }
+    // Ctrl-C で実行を止める（BREAK）
+    if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) {
+      e.preventDefault();
+      interrupt();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (machine.state === 'running') return;
+
     if (e.key === 'Enter') {
       e.preventDefault();
       enter();
@@ -72,7 +124,7 @@
       render();
     } else if (e.key.length === 1) {
       e.preventDefault();
-      if (PROMPT.length + input.length < COLS - 1) {
+      if (input.length < MAX_INPUT) {
         input += e.key.toUpperCase();
         render();
       }

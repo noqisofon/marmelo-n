@@ -5,7 +5,35 @@ Apple II のエミュレーターのようなそうじゃないようななに�
 
 `index.html` をブラウザで開くだけです（ビルド不要）。
 画面をクリックするかキーを押すと電源が入り、ピポッと鳴って `MARMELO /\/` が出ます。
-`]` プロンプトで `PRINT "HELLO"` と打つと `HELLO` が出ます。いまわかる命令は `PRINT` だけです。
+
+## Marmelo BASIC
+
+`]` プロンプトで行番号つきの行を打つとプログラムとして保存され、番号なしの行はすぐ実行されます。
+
+```
+10 REM *** KAZUATE ***
+20 N=INT(RND(1)*100)+1
+30 T=0
+40 PRINT "1-100 NO KAZU WO ATETE NE"
+50 INPUT "KAZU? ";G
+60 T=T+1
+70 IF G<N THEN PRINT "MOTTO OOKII": GOTO 50
+80 IF G>N THEN PRINT "MOTTO CHIISAI": GOTO 50
+90 PRINT "ATARI! ";T;" KAI DE ATETA"
+RUN
+```
+
+いまわかるもの:
+
+- コマンド: `RUN [行]` `LIST [n][-m]` `NEW`、行番号だけ打つとその行を消す
+- 文: `PRINT`（`;` `,`）、`LET`（省略可）、`IF … THEN 文|行`、`IF … GOTO 行`、`GOTO`、`FOR … TO … STEP`、`NEXT [I,J]`、`INPUT ["見出し";] A,B$`、`END`、`REM`、`:` で 1 行に複数
+- 式: `+ - * / ^`、`= <> < > <= >=`、`AND OR NOT`、数値変数 `A`、文字列変数 `A$`
+- 関数: `RND(x)` `INT(x)` `ABS(x)`
+- `Ctrl-C` で実行を止める（`BREAK IN 10`）
+- エラーは Applesoft 風（`?SYNTAX ERROR IN 20` など）
+
+中身は `js/basic/` にあり、字句解析（lexer）→ 構文解析（parser）→ 実行機械（machine）に分かれています。
+実行機械は画面を持たず、`step(n)` で少しずつ進むので、無限ループでも画面は固まりません。
 
 ## テスト
 

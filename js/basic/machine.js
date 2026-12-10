@@ -1,0 +1,485 @@
+// Marmelo BASIC の実行機械。
+//
+// 画面やキーボードは持たず、出力は options.write(text) に渡すだけ。
+// 状態は 'ready'（プロンプト待ち）・'running'（実行中）・'input'（INPUT 待ち）の 3 つ。
+// ホストは enter(line) で 1 行渡し、state が 'running' の間 step(n) を呼び続ける。
+// こうしておくと、無限ループでもブラウザが固まらず、INPUT で止まることもできる。
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory(require('./errors.js'), require('./parser.js'));
+  } else {
+    root.Marmelo = root.Marmelo || {};
+    root.Marmelo.Machine = factory(root.Marmelo.BasicError, root.Marmelo.Parser);
+  }
+})(this, function (BasicError, Parser) {
+  'use strict';
+
+  var COLS = 40;
+  var TAB_WIDTH = 16;
+  var DIRECT = -1; // pc.line がこれなら直接モードの文を実行中
+
+  // ---- 数値の表示（Applesoft 風: 0.5 は .5、有効数字 9 桁）----
+
+  function formatNumber(n) {
+    if (n === 0) return '0';
+    var s;
+    var abs = Math.abs(n);
+    if (abs >= 1e-2 && abs < 1e9) {
+      s = String(parseFloat(n.toPrecision(9)));
+    } else {
+      // 1E+10 / 1.5E-05 の形
+      var m = /^(-?\d(?:\.\d+)?)e([+-])(\d+)$/.exec(n.toExponential(8).replace(/\.?0+e/, 'e'));
+      s = m[1] + 'E' + m[2] + (m[3].length < 2 ? '0' + m[3] : m[3]);
+    }
+    return s.replace(/^(-?)0\./, '$1.');
+  }
+
+  // ---- 乱数（シードを指定できる mulberry32）----
+
+  function makeRandom(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6d2b79f5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function isStringName(name) {
+    return name.charAt(name.length - 1) === '$';
+  }
+
+  function Machine(options) {
+    options = options || {};
+    this.write = options.write || function () {};
+    this.seedRandom(options.seed !== undefined ? options.seed : Math.floor(Math.random() * 4294967296));
+    if (options.random) this.random = options.random;
+
+    this.program = {};   // 行番号 -> ソース文字列
+    this.lineNumbers = []; // 昇順
+    this.parsed = {};    // 行番号 -> 文の配列（実行時に必要になったら解析する）
+    this.state = 'ready';
+    this.column = 0;
+    this.clearVariables();
+    this.pc = null;
+    this.direct = [];
+    this.inputRequest = null;
+  }
+
+  Machine.prototype.seedRandom = function (seed) {
+    this.random = makeRandom(seed);
+    this.lastRandom = this.random();
+  };
+
+  Machine.prototype.clearVariables = function () {
+    this.vars = {};
+    this.forStack = [];
+  };
+
+  // ---- 出力 ----
+
+  Machine.prototype.print = function (text) {
+    for (var i = 0; i < text.length; i++) {
+      if (text.charAt(i) === '\n') {
+        this.column = 0;
+      } else {
+        this.column = (this.column + 1) % COLS;
+      }
+    }
+    this.write(text);
+  };
+
+  Machine.prototype.newlineIfNeeded = function () {
+    if (this.column !== 0) this.print('\n');
+  };
+
+  // ---- 入力 ----
+
+  // プロンプトや INPUT に 1 行入力されたとき呼ぶ。
+  // ホストは入力した文字と改行を自分で画面に出しておくこと。
+  Machine.prototype.enter = function (text) {
+    this.column = 0;
+    text = String(text);
+    if (this.state === 'input') {
+      this.receiveInput(text);
+      return;
+    }
+    if (this.state !== 'ready') return;
+
+    var src = text.trim();
+    if (src === '') return;
+
+    var m = /^(\d+)\s*(.*)$/.exec(src);
+    if (m) {
+      this.storeLine(m[1], m[2]);
+      return;
+    }
+
+    try {
+      this.direct = Parser.parseLine(src);
+    } catch (e) {
+      this.reportError(e);
+      return;
+    }
+    this.pc = { line: DIRECT, stmt: 0 };
+    this.state = 'running';
+  };
+
+  Machine.prototype.storeLine = function (numText, body) {
+    var n = Number(numText);
+    if (n > Parser.MAX_LINE) {
+      this.reportError(new BasicError('SYNTAX'));
+      return;
+    }
+    delete this.parsed[n];
+    if (body.trim() === '') {
+      delete this.program[n];
+    } else {
+      this.program[n] = body;
+    }
+    this.lineNumbers = Object.keys(this.program).map(Number).sort(function (a, b) { return a - b; });
+    // 行を書き換えたら変数は消える（Applesoft と同じ）
+    this.clearVariables();
+  };
+
+  // Ctrl-C。実行中か INPUT 待ちなら止める。
+  Machine.prototype.interrupt = function () {
+    if (this.state === 'ready') return;
+    this.newlineIfNeeded();
+    var line = this.currentLineNumber();
+    this.print('BREAK' + (line !== null ? ' IN ' + line : '') + '\n');
+    this.stop();
+  };
+
+  Machine.prototype.stop = function () {
+    this.state = 'ready';
+    this.inputRequest = null;
+  };
+
+  Machine.prototype.currentLineNumber = function () {
+    if (!this.pc || this.pc.line === DIRECT) return null;
+    return this.lineNumbers[this.pc.line];
+  };
+
+  Machine.prototype.reportError = function (e) {
+    if (!(e instanceof BasicError)) throw e;
+    this.newlineIfNeeded();
+    var line = this.state === 'ready' ? null : this.currentLineNumber();
+    this.print(e.message + (line !== null ? ' IN ' + line : '') + '\n');
+    this.stop();
+  };
+
+  // ---- 実行 ----
+
+  // 最大 budget 個の文を実行する。戻り値は実行後の state。
+  Machine.prototype.step = function (budget) {
+    if (budget === undefined) budget = 1000;
+    while (budget-- > 0 && this.state === 'running') {
+      try {
+        var stmts = this.statementsAt(this.pc.line);
+        if (this.pc.stmt >= stmts.length) {
+          this.advanceLine();
+          continue;
+        }
+        var stmt = stmts[this.pc.stmt++];
+        this.execute(stmt);
+      } catch (e) {
+        this.reportError(e);
+      }
+    }
+    return this.state;
+  };
+
+  Machine.prototype.statementsAt = function (index) {
+    if (index === DIRECT) return this.direct;
+    var n = this.lineNumbers[index];
+    if (!this.parsed[n]) this.parsed[n] = Parser.parseLine(this.program[n]);
+    return this.parsed[n];
+  };
+
+  Machine.prototype.advanceLine = function () {
+    if (this.pc.line === DIRECT || this.pc.line + 1 >= this.lineNumbers.length) {
+      this.stop();
+      return;
+    }
+    this.pc = { line: this.pc.line + 1, stmt: 0 };
+  };
+
+  Machine.prototype.jumpTo = function (lineNumber) {
+    var index = this.lineNumbers.indexOf(lineNumber);
+    if (index === -1) throw new BasicError("UNDEF'D STATEMENT");
+    this.pc = { line: index, stmt: 0 };
+  };
+
+  Machine.prototype.execute = function (stmt) {
+    var handler = STATEMENTS[stmt.type];
+    if (!handler) throw new BasicError('SYNTAX');
+    handler.call(this, stmt);
+  };
+
+  // 文の種類ごとの処理。新しい文はここに足す。
+  var STATEMENTS = {
+    REM: function () {},
+
+    LET: function (s) {
+      this.assign(s.name, this.evaluate(s.expr));
+    },
+
+    PRINT: function (s) {
+      var newline = true;
+      for (var i = 0; i < s.items.length; i++) {
+        var item = s.items[i];
+        if (item.sep === ',') {
+          var spaces = TAB_WIDTH - (this.column % TAB_WIDTH);
+          if (this.column + spaces >= COLS) {
+            this.print('\n');
+          } else {
+            this.print(new Array(spaces + 1).join(' '));
+          }
+          newline = false;
+        } else if (item.sep === ';') {
+          newline = false;
+        } else {
+          var v = this.evaluate(item.expr);
+          this.print(typeof v === 'number' ? formatNumber(v) : v);
+          newline = true;
+        }
+      }
+      if (newline) this.print('\n');
+    },
+
+    IF: function (s) {
+      var v = this.evaluate(s.cond);
+      var truthy = typeof v === 'number' ? v !== 0 : v !== '';
+      if (!truthy) this.pc.stmt = Infinity; // 行の残りを飛ばす
+    },
+
+    GOTO: function (s) {
+      this.jumpTo(s.line);
+    },
+
+    FOR: function (s) {
+      var from = this.evaluateNumber(s.from);
+      var to = this.evaluateNumber(s.to);
+      var step = s.step ? this.evaluateNumber(s.step) : 1;
+      this.assign(s.name, from);
+      // 同じ変数の FOR がすでにあれば、それより上ごと捨てる
+      for (var i = this.forStack.length - 1; i >= 0; i--) {
+        if (this.forStack[i].name === s.name) {
+          this.forStack.length = i;
+          break;
+        }
+      }
+      this.forStack.push({
+        name: s.name, to: to, step: step,
+        line: this.pc.line, stmt: this.pc.stmt
+      });
+    },
+
+    NEXT: function (s) {
+      var names = s.names.length ? s.names : [null];
+      for (var k = 0; k < names.length; k++) {
+        var frame = this.findForFrame(names[k]);
+        var v = this.vars[frame.name] + frame.step;
+        this.vars[frame.name] = v;
+        var more = frame.step >= 0 ? v <= frame.to : v >= frame.to;
+        if (more) {
+          this.pc = { line: frame.line, stmt: frame.stmt };
+          return;
+        }
+        this.forStack.pop();
+      }
+    },
+
+    INPUT: function (s) {
+      if (this.pc.line === DIRECT) throw new BasicError('ILLEGAL DIRECT');
+      this.inputRequest = { prompt: s.prompt, names: s.names, values: [] };
+      this.promptForInput(s.prompt !== null ? s.prompt : '?');
+    },
+
+    END: function () {
+      this.stop();
+    },
+
+    NEW: function () {
+      this.program = {};
+      this.lineNumbers = [];
+      this.parsed = {};
+      this.clearVariables();
+      this.stop();
+    },
+
+    RUN: function (s) {
+      this.clearVariables();
+      if (s.line !== null) {
+        this.jumpTo(s.line);
+      } else if (this.lineNumbers.length === 0) {
+        this.stop();
+      } else {
+        this.pc = { line: 0, stmt: 0 };
+      }
+    },
+
+    LIST: function (s) {
+      for (var i = 0; i < this.lineNumbers.length; i++) {
+        var n = this.lineNumbers[i];
+        if (s.from !== null && n < s.from) continue;
+        if (s.to !== null && n > s.to) break;
+        this.print(n + ' ' + this.program[n] + '\n');
+      }
+    }
+  };
+
+  Machine.prototype.findForFrame = function (name) {
+    for (var i = this.forStack.length - 1; i >= 0; i--) {
+      if (name === null || this.forStack[i].name === name) {
+        this.forStack.length = i + 1;
+        return this.forStack[i];
+      }
+    }
+    throw new BasicError('NEXT WITHOUT FOR');
+  };
+
+  Machine.prototype.promptForInput = function (prompt) {
+    this.print(prompt);
+    this.state = 'input';
+  };
+
+  Machine.prototype.receiveInput = function (text) {
+    var req = this.inputRequest;
+    var parts = text.split(',');
+    var values = [];
+    for (var i = 0; i < parts.length && req.values.length + values.length < req.names.length; i++) {
+      var name = req.names[req.values.length + values.length];
+      var raw = parts[i].trim();
+      if (isStringName(name)) {
+        values.push(raw.charAt(0) === '"' ? raw.slice(1).replace(/"$/, '') : raw);
+      } else {
+        if (!/^[+-]?(\d+\.?\d*|\.\d+)(E[+-]?\d+)?$/i.test(raw)) {
+          this.print('?REENTER\n');
+          this.promptForInput(req.prompt !== null && req.values.length === 0 ? req.prompt : '?');
+          return;
+        }
+        values.push(parseFloat(raw));
+      }
+    }
+
+    for (var j = 0; j < values.length; j++) {
+      this.assign(req.names[req.values.length + j], values[j]);
+    }
+    req.values = req.values.concat(values);
+
+    if (req.values.length < req.names.length) {
+      this.promptForInput('??');
+      return;
+    }
+    if (i < parts.length) this.print('?EXTRA IGNORED\n');
+    this.inputRequest = null;
+    this.state = 'running';
+  };
+
+  // ---- 変数と式 ----
+
+  Machine.prototype.assign = function (name, value) {
+    if (isStringName(name) !== (typeof value === 'string')) throw new BasicError('TYPE MISMATCH');
+    this.vars[name] = value;
+  };
+
+  Machine.prototype.lookup = function (name) {
+    if (Object.prototype.hasOwnProperty.call(this.vars, name)) return this.vars[name];
+    return isStringName(name) ? '' : 0;
+  };
+
+  Machine.prototype.evaluateNumber = function (expr) {
+    var v = this.evaluate(expr);
+    if (typeof v !== 'number') throw new BasicError('TYPE MISMATCH');
+    return v;
+  };
+
+  Machine.prototype.evaluate = function (e) {
+    switch (e.k) {
+      case 'num': return e.v;
+      case 'str': return e.v;
+      case 'var': return this.lookup(e.name);
+      case 'un':
+        var x = this.evaluateNumber(e.e);
+        return e.op === '-' ? -x : (x === 0 ? 1 : 0);
+      case 'bin': return this.evaluateBinary(e);
+      case 'call': return this.callFunction(e);
+    }
+    throw new BasicError('SYNTAX');
+  };
+
+  function bool(b) { return b ? 1 : 0; }
+
+  Machine.prototype.evaluateBinary = function (e) {
+    var l = this.evaluate(e.l);
+    var r = this.evaluate(e.r);
+    var op = e.op;
+
+    if (typeof l !== typeof r) throw new BasicError('TYPE MISMATCH');
+
+    if (typeof l === 'string') {
+      switch (op) {
+        case '+': return l + r;
+        case '=': return bool(l === r);
+        case '<>': return bool(l !== r);
+        case '<': return bool(l < r);
+        case '>': return bool(l > r);
+        case '<=': return bool(l <= r);
+        case '>=': return bool(l >= r);
+      }
+      throw new BasicError('TYPE MISMATCH');
+    }
+
+    var v;
+    switch (op) {
+      case '+': v = l + r; break;
+      case '-': v = l - r; break;
+      case '*': v = l * r; break;
+      case '/':
+        if (r === 0) throw new BasicError('DIVISION BY ZERO');
+        v = l / r;
+        break;
+      case '^': v = Math.pow(l, r); break;
+      case '=': return bool(l === r);
+      case '<>': return bool(l !== r);
+      case '<': return bool(l < r);
+      case '>': return bool(l > r);
+      case '<=': return bool(l <= r);
+      case '>=': return bool(l >= r);
+      case 'AND': return bool(l !== 0 && r !== 0);
+      case 'OR': return bool(l !== 0 || r !== 0);
+      default: throw new BasicError('SYNTAX');
+    }
+    if (isNaN(v)) throw new BasicError('ILLEGAL QUANTITY');
+    if (!isFinite(v)) throw new BasicError('OVERFLOW');
+    return v;
+  };
+
+  // 組み込み関数。新しい関数はここに足す。
+  var FUNCTIONS = {
+    // RND(正) は次の乱数、RND(0) は直前の乱数、RND(負) はその値でシードし直す
+    RND: function (x) {
+      if (x < 0) this.seedRandom(Math.floor(-x * 1000003));
+      if (x !== 0) this.lastRandom = this.random();
+      return this.lastRandom;
+    },
+    INT: function (x) { return Math.floor(x); },
+    ABS: function (x) { return Math.abs(x); }
+  };
+
+  Machine.prototype.callFunction = function (e) {
+    var fn = FUNCTIONS[e.name];
+    if (!fn) throw new BasicError('SYNTAX');
+    if (e.args.length !== fn.length) throw new BasicError('SYNTAX');
+    var args = [];
+    for (var i = 0; i < e.args.length; i++) args.push(this.evaluateNumber(e.args[i]));
+    return fn.apply(this, args);
+  };
+
+  Machine.formatNumber = formatNumber;
+  return Machine;
+});

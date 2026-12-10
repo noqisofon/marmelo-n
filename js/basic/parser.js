@@ -1,0 +1,312 @@
+// 構文解析: トークン列を文（statement）の配列にする。
+// 1 行は ':' で区切られた文の並び。IF は「条件が偽なら行の残りを飛ばす」文として表し、
+// IF X THEN 100 は [IF X] [GOTO 100] の 2 文になる。
+//
+// 文の形:
+//   { type: 'PRINT', items: [{ expr } | { sep: ';' | ',' }] }
+//   { type: 'LET', name, expr }
+//   { type: 'IF', cond }
+//   { type: 'GOTO', line }
+//   { type: 'FOR', name, from, to, step }       step は省略時 null
+//   { type: 'NEXT', names }                      names は空配列のこともある
+//   { type: 'INPUT', prompt, names }             prompt は省略時 null
+//   { type: 'END' } { type: 'REM' } { type: 'NEW' }
+//   { type: 'LIST', from, to }                   from/to は省略時 null
+//   { type: 'RUN', line }                        line は省略時 null
+//
+// 式の形:
+//   { k: 'num', v } { k: 'str', v } { k: 'var', name }
+//   { k: 'un', op, e } { k: 'bin', op, l, r } { k: 'call', name, args }
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory(require('./errors.js'), require('./lexer.js'));
+  } else {
+    root.Marmelo = root.Marmelo || {};
+    root.Marmelo.Parser = factory(root.Marmelo.BasicError, root.Marmelo.Lexer);
+  }
+})(this, function (BasicError, Lexer) {
+  'use strict';
+
+  var MAX_LINE = 63999;
+
+  function Parser(tokens) {
+    this.tokens = tokens;
+    this.pos = 0;
+  }
+
+  Parser.prototype.peek = function () { return this.tokens[this.pos]; };
+  Parser.prototype.next = function () { return this.tokens[this.pos++]; };
+
+  Parser.prototype.is = function (type, value) {
+    var t = this.peek();
+    return t.type === type && (value === undefined || t.value === value);
+  };
+
+  Parser.prototype.accept = function (type, value) {
+    if (this.is(type, value)) return this.next();
+    return null;
+  };
+
+  Parser.prototype.expect = function (type, value) {
+    var t = this.accept(type, value);
+    if (!t) throw new BasicError('SYNTAX');
+    return t;
+  };
+
+  Parser.prototype.atStatementEnd = function () {
+    return this.is('eol') || this.is('op', ':');
+  };
+
+  // ---- 文 ----
+
+  Parser.prototype.parseLine = function () {
+    var stmts = [];
+    for (;;) {
+      if (this.accept('op', ':')) continue; // 空文は許す
+      if (this.is('eol')) break;
+      this.parseStatement(stmts);
+      if (this.is('eol')) break;
+      // IF ... THEN の直後は ':' なしで文が続く。それ以外は ':' 必須。
+      if (stmts[stmts.length - 1].type !== 'IF') this.expect('op', ':');
+    }
+    return stmts;
+  };
+
+  // 文を 1 つ（IF THEN n のときは 2 つ）stmts に積む。
+  Parser.prototype.parseStatement = function (stmts) {
+    var t = this.peek();
+
+    if (t.type === 'id') {
+      stmts.push(this.parseAssignment());
+      return;
+    }
+    if (t.type !== 'kw') throw new BasicError('SYNTAX');
+    this.next();
+
+    switch (t.value) {
+      case 'LET':
+        stmts.push(this.parseAssignment());
+        return;
+      case 'PRINT':
+        stmts.push(this.parsePrint());
+        return;
+      case 'IF':
+        this.parseIf(stmts);
+        return;
+      case 'GOTO':
+        stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
+        return;
+      case 'FOR':
+        stmts.push(this.parseFor());
+        return;
+      case 'NEXT':
+        stmts.push(this.parseNext());
+        return;
+      case 'INPUT':
+        stmts.push(this.parseInput());
+        return;
+      case 'END':
+      case 'NEW':
+        stmts.push({ type: t.value });
+        return;
+      case 'REM':
+        this.accept('rem');
+        stmts.push({ type: 'REM' });
+        return;
+      case 'LIST':
+        stmts.push(this.parseList());
+        return;
+      case 'RUN':
+        stmts.push({ type: 'RUN', line: this.is('num') ? this.parseLineNumber() : null });
+        return;
+    }
+    throw new BasicError('SYNTAX');
+  };
+
+  Parser.prototype.parseLineNumber = function () {
+    var t = this.expect('num');
+    if (t.value !== Math.floor(t.value) || t.value < 0 || t.value > MAX_LINE) {
+      throw new BasicError('SYNTAX');
+    }
+    return t.value;
+  };
+
+  Parser.prototype.parseAssignment = function () {
+    var name = this.expect('id').value;
+    this.expect('op', '=');
+    return { type: 'LET', name: name, expr: this.parseExpr() };
+  };
+
+  Parser.prototype.parsePrint = function () {
+    var items = [];
+    while (!this.atStatementEnd()) {
+      if (this.is('op', ';') || this.is('op', ',')) {
+        items.push({ sep: this.next().value });
+      } else {
+        // PRINT "A" X のように区切りなしで並べても ';' 扱い。
+        items.push({ expr: this.parseExpr() });
+      }
+    }
+    return { type: 'PRINT', items: items };
+  };
+
+  Parser.prototype.parseIf = function (stmts) {
+    var cond = this.parseExpr();
+    stmts.push({ type: 'IF', cond: cond });
+    if (this.accept('kw', 'GOTO')) {
+      stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
+      return;
+    }
+    this.expect('kw', 'THEN');
+    if (this.is('num')) {
+      stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
+      return;
+    }
+    // THEN の後の文は parseLine のループが続けて読む。
+    if (this.atStatementEnd()) throw new BasicError('SYNTAX');
+  };
+
+  Parser.prototype.parseFor = function () {
+    var name = this.expect('id').value;
+    if (name.charAt(name.length - 1) === '$') throw new BasicError('SYNTAX');
+    this.expect('op', '=');
+    var from = this.parseExpr();
+    this.expect('kw', 'TO');
+    var to = this.parseExpr();
+    var step = this.accept('kw', 'STEP') ? this.parseExpr() : null;
+    return { type: 'FOR', name: name, from: from, to: to, step: step };
+  };
+
+  Parser.prototype.parseNext = function () {
+    var names = [];
+    if (this.is('id')) {
+      names.push(this.next().value);
+      while (this.accept('op', ',')) names.push(this.expect('id').value);
+    }
+    return { type: 'NEXT', names: names };
+  };
+
+  Parser.prototype.parseInput = function () {
+    var prompt = null;
+    if (this.is('str')) {
+      prompt = this.next().value;
+      this.expect('op', ';');
+    }
+    var names = [this.expect('id').value];
+    while (this.accept('op', ',')) names.push(this.expect('id').value);
+    return { type: 'INPUT', prompt: prompt, names: names };
+  };
+
+  // LIST / LIST 10 / LIST 10-50 / LIST 10- / LIST -50（',' も可）
+  Parser.prototype.parseList = function () {
+    var from = null;
+    var to = null;
+    if (this.is('num')) {
+      from = this.parseLineNumber();
+      to = from;
+    }
+    if (this.accept('op', '-') || this.accept('op', ',')) {
+      to = this.is('num') ? this.parseLineNumber() : null;
+    }
+    return { type: 'LIST', from: from, to: to };
+  };
+
+  // ---- 式（優先順位の低い順）----
+  // OR < AND < NOT < 比較 < + - < * / < 単項 - < ^
+
+  Parser.prototype.parseExpr = function () {
+    return this.parseOr();
+  };
+
+  Parser.prototype.parseOr = function () {
+    var l = this.parseAnd();
+    while (this.accept('kw', 'OR')) l = { k: 'bin', op: 'OR', l: l, r: this.parseAnd() };
+    return l;
+  };
+
+  Parser.prototype.parseAnd = function () {
+    var l = this.parseNot();
+    while (this.accept('kw', 'AND')) l = { k: 'bin', op: 'AND', l: l, r: this.parseNot() };
+    return l;
+  };
+
+  Parser.prototype.parseNot = function () {
+    if (this.accept('kw', 'NOT')) return { k: 'un', op: 'NOT', e: this.parseNot() };
+    return this.parseCompare();
+  };
+
+  var COMPARE_OPS = { '=': true, '<>': true, '<': true, '>': true, '<=': true, '>=': true };
+
+  Parser.prototype.parseCompare = function () {
+    var l = this.parseAdd();
+    while (this.is('op') && COMPARE_OPS[this.peek().value]) {
+      var op = this.next().value;
+      l = { k: 'bin', op: op, l: l, r: this.parseAdd() };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseAdd = function () {
+    var l = this.parseMul();
+    while (this.is('op', '+') || this.is('op', '-')) {
+      var op = this.next().value;
+      l = { k: 'bin', op: op, l: l, r: this.parseMul() };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseMul = function () {
+    var l = this.parseUnary();
+    while (this.is('op', '*') || this.is('op', '/')) {
+      var op = this.next().value;
+      l = { k: 'bin', op: op, l: l, r: this.parseUnary() };
+    }
+    return l;
+  };
+
+  Parser.prototype.parseUnary = function () {
+    if (this.accept('op', '-')) return { k: 'un', op: '-', e: this.parseUnary() };
+    if (this.accept('op', '+')) return this.parseUnary();
+    return this.parsePower();
+  };
+
+  Parser.prototype.parsePower = function () {
+    var l = this.parsePrimary();
+    while (this.accept('op', '^')) l = { k: 'bin', op: '^', l: l, r: this.parseUnaryOperand() };
+    return l;
+  };
+
+  // 2^-1 のように ^ の右辺には符号を許す。
+  Parser.prototype.parseUnaryOperand = function () {
+    if (this.accept('op', '-')) return { k: 'un', op: '-', e: this.parseUnaryOperand() };
+    if (this.accept('op', '+')) return this.parseUnaryOperand();
+    return this.parsePrimary();
+  };
+
+  Parser.prototype.parsePrimary = function () {
+    var t = this.next();
+    if (t.type === 'num') return { k: 'num', v: t.value };
+    if (t.type === 'str') return { k: 'str', v: t.value };
+    if (t.type === 'id') {
+      if (this.accept('op', '(')) {
+        var args = [this.parseExpr()];
+        while (this.accept('op', ',')) args.push(this.parseExpr());
+        this.expect('op', ')');
+        return { k: 'call', name: t.value, args: args };
+      }
+      return { k: 'var', name: t.value };
+    }
+    if (t.type === 'op' && t.value === '(') {
+      var e = this.parseExpr();
+      this.expect('op', ')');
+      return e;
+    }
+    throw new BasicError('SYNTAX');
+  };
+
+  function parseLine(src) {
+    return new Parser(Lexer.tokenize(src)).parseLine();
+  }
+
+  return { parseLine: parseLine, MAX_LINE: MAX_LINE };
+});
