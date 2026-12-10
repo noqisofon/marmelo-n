@@ -14,7 +14,8 @@
   var KEYWORDS = [
     'PRINT', 'LET', 'IF', 'THEN', 'GOTO', 'FOR', 'TO', 'STEP', 'NEXT',
     'INPUT', 'END', 'REM', 'LIST', 'RUN', 'NEW', 'AND', 'OR', 'NOT',
-    'GOSUB', 'RETURN', 'DIM', 'ON', 'ELSE', 'WHILE', 'WEND'
+    'GOSUB', 'RETURN', 'DIM', 'ON', 'ELSE', 'WHILE', 'WEND',
+    'ELSEIF', 'SUB', 'CALL', 'LOCAL', 'EXIT'
   ];
   var KEYWORD_SET = {};
   KEYWORDS.forEach(function (k) { KEYWORD_SET[k] = true; });

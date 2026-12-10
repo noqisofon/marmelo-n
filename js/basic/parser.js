@@ -4,11 +4,19 @@
 // ELSE は「行の残りを飛ばす」文で、対応する IF は偽のとき ELSE の次の文へ飛ぶ（elseAt）。
 // IF X THEN A ELSE B は [IF X elseAt=3] [A] [ELSE] [B]。ELSE はいちばん近い、まだ ELSE のない IF と組になる。
 //
+// THEN で行が終わる IF はブロック IF（block: true）で、ELSEIF / ELSE / END IF までが 1 つの組になる。
+// 行の頭に書いた ELSE はブロック IF の ELSE（block: true）。
+// ブロックの文（ブロック IF・ELSE・ELSEIF・END IF・SUB・END SUB）は 1 行 IF の後ろには書けない
+// （1 行 IF は行末まで効くので、ブロックの組み立てが条件しだいで変わってしまう）。
+//
 // 文の形:
 //   { type: 'PRINT', items: [{ expr } | { sep: ';' | ',' }] }
 //   { type: 'LET', name, subs, expr }           subs は配列要素なら添字の式の配列、普通の変数なら null
-//   { type: 'IF', cond, elseAt }                elseAt は ELSE の次の文の位置、ELSE がなければ null
-//   { type: 'ELSE' }
+//   { type: 'IF', cond, elseAt, block }         elseAt は ELSE の次の文の位置、ELSE がなければ null
+//   { type: 'ELSE', block, empty }              empty は ELSE の後ろに文がないとき true
+//   { type: 'ELSEIF', cond } { type: 'ENDIF' }
+//   { type: 'SUB', name, params } { type: 'ENDSUB' } { type: 'EXITSUB' }
+//   { type: 'CALL', name, args } { type: 'LOCAL', names }
 //   { type: 'WHILE', cond } { type: 'WEND' }
 //   { type: 'GOTO', line } { type: 'GOSUB', line } { type: 'RETURN' }
 //   { type: 'ON', expr, kind, lines }           kind は 'GOTO' か 'GOSUB'、lines は行番号の配列
@@ -74,24 +82,42 @@
       if (this.is('eol')) break;
       this.parseStatement(stmts);
       if (this.is('eol')) break;
-      // IF ... THEN と ELSE の直後、ELSE の手前は ':' なしで文が続く。それ以外は ':' 必須。
+      // IF ... THEN と ELSE / ELSEIF ... THEN の直後、ELSE の手前は ':' なしで文が続く。それ以外は ':' 必須。
       var last = stmts[stmts.length - 1].type;
-      if (last !== 'IF' && last !== 'ELSE' && !this.is('kw', 'ELSE')) this.expect('op', ':');
+      if (last !== 'IF' && last !== 'ELSE' && last !== 'ELSEIF' && !this.is('kw', 'ELSE')) this.expect('op', ':');
     }
     matchElses(stmts);
     return stmts;
   };
 
-  // ELSE をいちばん近い、まだ ELSE のない IF と組にする。組になる IF がなければ ?SYNTAX ERROR。
+  var BLOCK_TYPES = { ELSEIF: true, ENDIF: true, SUB: true, ENDSUB: true };
+
+  // ELSE をいちばん近い、まだ ELSE のない 1 行 IF と組にする。
+  // 行の頭の ELSE はブロック IF の ELSE。それ以外で組になる 1 行 IF がなければ ?SYNTAX ERROR。
+  // 1 行 IF の後ろにブロックの文があっても ?SYNTAX ERROR。
   function matchElses(stmts) {
     var open = [];
+    var afterIf = false;
     for (var i = 0; i < stmts.length; i++) {
-      if (stmts[i].type === 'IF') {
-        open.push(stmts[i]);
-      } else if (stmts[i].type === 'ELSE') {
-        var s = open.pop();
-        if (!s) throw new BasicError('SYNTAX');
-        s.elseAt = i + 1;
+      var s = stmts[i];
+      if (s.type === 'IF') {
+        if (s.block) {
+          if (afterIf) throw new BasicError('SYNTAX');
+        } else {
+          open.push(s);
+          afterIf = true;
+        }
+      } else if (s.type === 'ELSE') {
+        if (open.length) {
+          if (s.empty) throw new BasicError('SYNTAX');
+          open.pop().elseAt = i + 1;
+        } else if (afterIf || i !== 0) {
+          throw new BasicError('SYNTAX');
+        } else {
+          s.block = true;
+        }
+      } else if (BLOCK_TYPES[s.type] && afterIf) {
+        throw new BasicError('SYNTAX');
       }
     }
   }
@@ -129,9 +155,28 @@
         return;
       case 'ELSE':
         // ELSE 200 は ELSE GOTO 200
-        stmts.push({ type: 'ELSE' });
+        // 1 行 IF の ELSE かブロック IF の ELSE かは、行を読み終えてから matchElses が決める。
+        stmts.push({ type: 'ELSE', block: false, empty: this.atStatementEnd() });
         if (this.is('num')) stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
-        else if (this.atStatementEnd()) throw new BasicError('SYNTAX');
+        return;
+      case 'ELSEIF':
+        stmts.push({ type: 'ELSEIF', cond: this.parseExpr() });
+        this.expect('kw', 'THEN');
+        if (this.is('num')) stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
+        else if (this.is('op', ':')) throw new BasicError('SYNTAX');
+        return;
+      case 'SUB':
+        stmts.push(this.parseSub());
+        return;
+      case 'CALL':
+        stmts.push(this.parseCall());
+        return;
+      case 'LOCAL':
+        stmts.push(this.parseLocal());
+        return;
+      case 'EXIT':
+        this.expect('kw', 'SUB');
+        stmts.push({ type: 'EXITSUB' });
         return;
       case 'WHILE':
         stmts.push({ type: 'WHILE', cond: this.parseExpr() });
@@ -152,6 +197,11 @@
         stmts.push(this.parseInput());
         return;
       case 'END':
+        // END / END IF / END SUB
+        if (this.accept('kw', 'IF')) stmts.push({ type: 'ENDIF' });
+        else if (this.accept('kw', 'SUB')) stmts.push({ type: 'ENDSUB' });
+        else stmts.push({ type: 'END' });
+        return;
       case 'NEW':
         stmts.push({ type: t.value });
         return;
@@ -224,7 +274,8 @@
 
   Parser.prototype.parseIf = function (stmts) {
     var cond = this.parseExpr();
-    stmts.push({ type: 'IF', cond: cond, elseAt: null });
+    var s = { type: 'IF', cond: cond, elseAt: null, block: false };
+    stmts.push(s);
     if (this.accept('kw', 'GOTO')) {
       stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
       return;
@@ -234,8 +285,50 @@
       stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
       return;
     }
+    // THEN で行が終わればブロック IF。
+    if (this.is('eol')) {
+      s.block = true;
+      return;
+    }
     // THEN の後の文は parseLine のループが続けて読む。
     if (this.atStatementEnd()) throw new BasicError('SYNTAX');
+  };
+
+  // SUB 名前 / SUB 名前(A, B$)。名前に $ は付けない。引数は普通の変数で、同じ名前を 2 度書けない。
+  Parser.prototype.parseSub = function () {
+    var name = this.parseSubName();
+    var params = [];
+    if (this.accept('op', '(') && !this.accept('op', ')')) {
+      do {
+        var p = this.expect('id').value;
+        if (params.indexOf(p) !== -1) throw new BasicError('SYNTAX');
+        params.push(p);
+      } while (this.accept('op', ','));
+      this.expect('op', ')');
+    }
+    return { type: 'SUB', name: name, params: params };
+  };
+
+  // CALL 名前 / CALL 名前(式, 式)
+  // Applesoft の CALL 番地（機械語の呼び出し）は今のところない。CALL の後ろが名前でなければ ?SYNTAX ERROR。
+  Parser.prototype.parseCall = function () {
+    var name = this.parseSubName();
+    var args = [];
+    if (this.accept('op', '(') && !this.accept('op', ')')) args = this.parseExprList();
+    return { type: 'CALL', name: name, args: args };
+  };
+
+  Parser.prototype.parseSubName = function () {
+    var name = this.expect('id').value;
+    if (name.charAt(name.length - 1) === '$') throw new BasicError('SYNTAX');
+    return name;
+  };
+
+  // LOCAL A, B$
+  Parser.prototype.parseLocal = function () {
+    var names = [this.expect('id').value];
+    while (this.accept('op', ',')) names.push(this.expect('id').value);
+    return { type: 'LOCAL', names: names };
   };
 
   // ON X GOTO 100,200,300 / ON X GOSUB …
@@ -388,17 +481,18 @@
     return new Parser(Lexer.tokenize(src)).parseLine();
   }
 
-  // 構文に誤りのある行に WHILE / WEND が書かれているか（WHILE が偽のときに飛ばす行の下調べ用）。
+  // 構文に誤りのある行に、words のどれかのキーワードが書かれているか
+  // （WHILE が偽のときや ブロック IF で飛ばす行の下調べ用）。
   // 字句解析でもつまずく行は、書かれているかもしれないので true。
-  function mentionsWhile(src) {
+  function mentions(src, words) {
     var tokens;
     try {
       tokens = Lexer.tokenize(src);
     } catch (e) {
       return true;
     }
-    return tokens.some(function (t) { return t.type === 'kw' && (t.value === 'WHILE' || t.value === 'WEND'); });
+    return tokens.some(function (t) { return t.type === 'kw' && words.indexOf(t.value) !== -1; });
   }
 
-  return { parseLine: parseLine, mentionsWhile: mentionsWhile, MAX_LINE: MAX_LINE };
+  return { parseLine: parseLine, mentions: mentions, MAX_LINE: MAX_LINE };
 });

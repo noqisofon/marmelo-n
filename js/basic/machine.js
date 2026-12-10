@@ -74,6 +74,8 @@
     this.lineNumbers = []; // 昇順
     this.parsed = {};    // 行番号 -> 文の配列（実行時に必要になったら解析する）
     this.wendMatches = {}; // "行の位置:文の位置" -> 組になる WHILE の位置。行を書き換えたら作り直す
+    this.blockMatches = {}; // "種類:行の位置:文の位置" -> ブロック IF の飛び先。行を書き換えたら作り直す
+    this.subTable = null;  // SUB の一覧。必要になったら作る。行を書き換えたら作り直す
     this.state = 'ready';
     this.column = 0;
     this.clearVariables();
@@ -81,6 +83,13 @@
     this.direct = [];
     this.inputRequest = null;
   }
+
+  // 行を書き換えたら、WHILE や IF や SUB の組の覚えを捨てる。
+  Machine.prototype.forgetStructure = function () {
+    this.wendMatches = {};
+    this.blockMatches = {};
+    this.subTable = null;
+  };
 
   Machine.prototype.seedRandom = function (seed) {
     this.random = makeRandom(seed);
@@ -93,7 +102,9 @@
     this.arrayElements = 0; // 確保済みの要素数の合計
     this.forStack = [];
     this.whileStack = [];   // { line, stmt, direct }  stmt は WHILE 文そのものの位置
-    this.gosubStack = [];   // { line, stmt, direct, forDepth, whileDepth }
+    // GOSUB と CALL の枠: { line, stmt, direct, forDepth, whileDepth, sub }
+    // CALL の枠は sub に { name, saved: [{ name, had, value }] } を持つ（SUB を出るときに戻す変数）。
+    this.gosubStack = [];
   };
 
   // ---- 出力 ----
@@ -177,7 +188,7 @@
       return;
     }
     delete this.parsed[n];
-    this.wendMatches = {};
+    this.forgetStructure();
     if (body.trim() === '') {
       delete this.program[n];
     } else {
@@ -295,13 +306,83 @@
     },
 
     IF: function (s) {
+      if (s.block) {
+        this.checkNotDirect();
+        if (!this.truthy(s.cond)) this.enterNextBranch(this.here());
+        return;
+      }
       // 偽なら ELSE の次へ、ELSE がなければ行の残りを飛ばす
       if (!this.truthy(s.cond)) this.pc.stmt = s.elseAt !== null ? s.elseAt : Infinity;
     },
 
     // THEN 側を実行し終えて ELSE に来たら、行の残り（ELSE 側）を飛ばす。
-    ELSE: function () {
+    // ブロック IF の ELSE なら、組になる END IF の次へ飛ぶ。
+    ELSE: function (s) {
+      if (s.block) {
+        this.checkNotDirect();
+        this.leaveBranch();
+        return;
+      }
       this.pc.stmt = Infinity;
+    },
+
+    // 前の枝を実行し終えて ELSEIF に来たら、END IF の次へ飛ぶ。
+    // （条件を調べるのは、前の枝を飛ばしてきたとき。enterNextBranch を見よ）
+    ELSEIF: function () {
+      this.checkNotDirect();
+      this.leaveBranch();
+    },
+
+    ENDIF: function () {
+      this.checkNotDirect();
+    },
+
+    // 上から流れてきた SUB は、中身を飛ばして END SUB の次へ進む。
+    SUB: function () {
+      this.checkNotDirect();
+      var here = this.here();
+      var def = this.subs().byPosition[here.line + ':' + here.stmt];
+      this.pc = { line: def.end.line, stmt: def.end.stmt + 1 };
+    },
+
+    ENDSUB: function () {
+      this.leaveSub();
+    },
+
+    EXITSUB: function () {
+      this.leaveSub();
+    },
+
+    // CALL 名前(式, …): 引数を値で渡して SUB を呼ぶ。引数は SUB の中だけの変数になる。
+    CALL: function (s) {
+      var def = Object.prototype.hasOwnProperty.call(this.subs().byName, s.name) ? this.subs().byName[s.name] : null;
+      if (!def) throw new BasicError("UNDEF'D SUB");
+      if (s.args.length !== def.params.length) throw new BasicError('ARGUMENT COUNT');
+      // 引数は呼ぶ側の変数で計算してから渡す
+      var values = [];
+      for (var i = 0; i < s.args.length; i++) {
+        var v = this.evaluate(s.args[i]);
+        if (isStringName(def.params[i]) !== (typeof v === 'string')) throw new BasicError('TYPE MISMATCH');
+        values.push(v);
+      }
+      if (this.gosubStack.length >= MAX_GOSUB_DEPTH) throw new BasicError('OUT OF MEMORY');
+      var frame = {
+        line: this.pc.line, stmt: this.pc.stmt, direct: this.direct,
+        forDepth: this.forStack.length, whileDepth: this.whileStack.length,
+        sub: { name: def.name, saved: [] }
+      };
+      this.gosubStack.push(frame);
+      for (var j = 0; j < values.length; j++) this.makeLocal(frame, def.params[j], values[j]);
+      this.pc = { line: def.line, stmt: def.stmt + 1 };
+    },
+
+    // LOCAL A, B$: いまの SUB を出るまでの変数にする。中身は 0 か空文字列から始まる。
+    LOCAL: function (s) {
+      var frame = this.currentSubFrame();
+      if (!frame) throw new BasicError('NOT IN SUB');
+      for (var i = 0; i < s.names.length; i++) {
+        this.makeLocal(frame, s.names[i], isStringName(s.names[i]) ? '' : 0);
+      }
     },
 
     // WHILE 条件 … WEND（GW-BASIC 風）。条件が偽なら対応する WEND の次へ飛ぶ。
@@ -364,8 +445,10 @@
     },
 
     RETURN: function () {
+      var top = this.gosubStack[this.gosubStack.length - 1];
+      // SUB を出るのは END SUB か EXIT SUB。SUB の中の GOSUB から戻るのは RETURN
+      if (!top || top.sub) throw new BasicError('RETURN WITHOUT GOSUB');
       var frame = this.gosubStack.pop();
-      if (!frame) throw new BasicError('RETURN WITHOUT GOSUB');
       // サブルーチンの中で始めて閉じていない FOR は捨てる（Applesoft と同じ）
       this.forStack.length = frame.forDepth;
       this.whileStack.length = frame.whileDepth;
@@ -435,7 +518,7 @@
       this.program = {};
       this.lineNumbers = [];
       this.parsed = {};
-      this.wendMatches = {};
+      this.forgetStructure();
       this.clearVariables();
       this.stop();
     },
@@ -473,13 +556,17 @@
     return g.length ? g[g.length - 1].whileDepth : 0;
   };
 
-  // WHILE と WEND の組を探すときに読む行。構文に誤りのある行は実行しないので空として扱う。
-  // ただしその行に WHILE か WEND が書かれていると数えようがないので、その行の ?SYNTAX ERROR にする。
-  Machine.prototype.statementsForScan = function (line) {
+  var WHILE_WORDS = ['WHILE', 'WEND', 'SUB'];
+  var BLOCK_WORDS = ['IF', 'ELSE', 'ELSEIF', 'SUB'];
+  var SUB_WORDS = ['SUB'];
+
+  // WHILE と WEND の組などを探すときに読む行。構文に誤りのある行は実行しないので空として扱う。
+  // ただしその行に探しているキーワード（words）が書かれていると数えようがないので、その行の ?SYNTAX ERROR にする。
+  Machine.prototype.statementsForScan = function (line, words) {
     try {
       return this.statementsAt(line);
     } catch (e) {
-      if (!(e instanceof BasicError) || Parser.mentionsWhile(this.program[this.lineNumbers[line]])) {
+      if (!(e instanceof BasicError) || Parser.mentions(this.program[this.lineNumbers[line]], words || WHILE_WORDS)) {
         this.pc = { line: line, stmt: 0 };
         throw e;
       }
@@ -489,7 +576,7 @@
 
   // from（WHILE 文の位置）に対応する WEND の次の位置を探す。
   // 間にある WHILE と WEND を数えて入れ子を飛ばす。IF の中にあるかどうかは見ない（GW-BASIC と同じ）。
-  // 見つからなければ ?WHILE WITHOUT WEND。
+  // SUB か END SUB に着いたらそこでやめる（WHILE は SUB をまたげない）。見つからなければ ?WHILE WITHOUT WEND。
   Machine.prototype.findWend = function (from) {
     var depth = 0;
     var line = from.line;
@@ -497,6 +584,7 @@
     for (;;) {
       var stmts = this.statementsForScan(line);
       for (; stmt < stmts.length; stmt++) {
+        if (isSubBoundary(stmts[stmt])) throw new BasicError('WHILE WITHOUT WEND');
         if (stmts[stmt].type === 'WHILE') {
           depth++;
         } else if (stmts[stmt].type === 'WEND') {
@@ -511,7 +599,7 @@
   };
 
   // from（WEND 文の位置）と組になる WHILE の位置を後ろ向きに探す。なければ null。
-  // 数え方は findWend と同じ。結果は行を書き換えるまで覚えておく。
+  // 数え方と SUB の境でやめるのは findWend と同じ。結果は行を書き換えるまで覚えておく。
   Machine.prototype.findWhile = function (from) {
     var key = from.line + ':' + from.stmt;
     if (from.line !== DIRECT && Object.prototype.hasOwnProperty.call(this.wendMatches, key)) {
@@ -526,6 +614,7 @@
       var stmts = this.statementsForScan(line);
       if (stmt === null) stmt = stmts.length - 1;
       for (; stmt >= 0; stmt--) {
+        if (isSubBoundary(stmts[stmt])) break search;
         if (stmts[stmt].type === 'WEND') {
           depth++;
         } else if (stmts[stmt].type === 'WHILE') {
@@ -542,6 +631,204 @@
     }
     if (from.line !== DIRECT) this.wendMatches[key] = found;
     return found;
+  };
+
+  function isSubBoundary(s) {
+    return s.type === 'SUB' || s.type === 'ENDSUB';
+  }
+
+  function isBlockIf(s) {
+    return s.type === 'IF' && s.block;
+  }
+
+  // いま実行している文の位置。
+  Machine.prototype.here = function () {
+    return { line: this.pc.line, stmt: this.pc.stmt - 1 };
+  };
+
+  // ブロック IF・SUB は行番号つきのプログラムの中だけで使える。
+  Machine.prototype.checkNotDirect = function () {
+    if (this.pc.line === DIRECT) throw new BasicError('ILLEGAL DIRECT');
+  };
+
+  // ---- ブロック IF ----
+
+  // 条件が偽の IF / ELSEIF（from）から、次に実行する枝を探してそこへ進む。
+  // ELSEIF があればその条件を調べ、偽ならさらに次へ。ELSE なら ELSE の次、END IF ならその次へ。
+  Machine.prototype.enterNextBranch = function (from) {
+    for (;;) {
+      var t = this.findBlockTarget(from, 'branch');
+      var s = this.statementsAt(t.line)[t.stmt - 1];
+      this.pc = t; // ELSEIF の条件でエラーになったら、その行の番号を出す
+      if (s.type !== 'ELSEIF' || this.truthy(s.cond)) return;
+      from = { line: t.line, stmt: t.stmt - 1 };
+    }
+  };
+
+  // 枝を実行し終えて ELSE / ELSEIF に来たら END IF の次へ飛ぶ。
+  // 組になるブロック IF が前になければ ?ELSE WITHOUT IF（1 行 IF の ELSE を次の行に書いたときなど）。
+  Machine.prototype.leaveBranch = function () {
+    var here = this.here();
+    if (!this.findBlockIf(here)) throw new BasicError('ELSE WITHOUT IF');
+    this.pc = this.findBlockTarget(here, 'end');
+  };
+
+  // from（ELSE / ELSEIF の位置）と組になるブロック IF があるかを後ろ向きに探す。
+  // 間のブロック IF と END IF を数えて入れ子を飛ばし、SUB か END SUB に着いたらやめる。
+  // 途中に同じ深さの ELSE があれば、from は ELSE の後ろの ELSE / ELSEIF なので ?SYNTAX ERROR。
+  Machine.prototype.findBlockIf = function (from) {
+    var key = 'start:' + from.line + ':' + from.stmt;
+    if (Object.prototype.hasOwnProperty.call(this.blockMatches, key)) return this.blockMatches[key];
+    var depth = 0;
+    var line = from.line;
+    var stmt = from.stmt - 1;
+    var found = false;
+    search:
+    for (;;) {
+      var stmts = this.statementsForScan(line, BLOCK_WORDS);
+      if (stmt === null) stmt = stmts.length - 1;
+      for (; stmt >= 0; stmt--) {
+        var s = stmts[stmt];
+        if (isSubBoundary(s)) break search;
+        if (s.type === 'ENDIF') {
+          depth++;
+        } else if (isBlockIf(s)) {
+          if (depth === 0) {
+            found = true;
+            break search;
+          }
+          depth--;
+        } else if (s.type === 'ELSE' && s.block && depth === 0) {
+          throw new BasicError('SYNTAX');
+        }
+      }
+      if (line === 0) break;
+      line--;
+      stmt = null;
+    }
+    this.blockMatches[key] = found;
+    return found;
+  };
+
+  // from（IF / ELSEIF / ELSE の位置）から、同じ深さの次の文を探し、その次の位置を返す。
+  // mode が 'branch' なら ELSEIF・ELSE・END IF のどれか、'end' なら END IF だけを探す。
+  // 間のブロック IF と END IF を数えて入れ子を飛ばす。SUB か END SUB に着いたら見つからなかったことにする
+  // （ブロック IF は SUB をまたげない）。見つからなければ ?IF WITHOUT END IF。結果は行を書き換えるまで覚えておく。
+  Machine.prototype.findBlockTarget = function (from, mode) {
+    var key = mode + ':' + from.line + ':' + from.stmt;
+    if (Object.prototype.hasOwnProperty.call(this.blockMatches, key)) return this.blockMatches[key];
+    var depth = 0;
+    var line = from.line;
+    var stmt = from.stmt + 1;
+    // ELSE の後ろに同じ深さの ELSE や ELSEIF があるのは誤り（?SYNTAX ERROR）
+    var seenElse = this.statementsAt(from.line)[from.stmt].type === 'ELSE';
+    for (;;) {
+      var stmts = this.statementsForScan(line, BLOCK_WORDS);
+      for (; stmt < stmts.length; stmt++) {
+        var s = stmts[stmt];
+        var found = false;
+        if (isBlockIf(s)) {
+          depth++;
+        } else if (s.type === 'ENDIF') {
+          if (depth === 0) found = true;
+          else depth--;
+        } else if (s.type === 'ELSEIF' || (s.type === 'ELSE' && s.block)) {
+          if (depth === 0) {
+            if (seenElse) {
+              this.pc = { line: line, stmt: stmt + 1 };
+              throw new BasicError('SYNTAX');
+            }
+            if (mode === 'branch') found = true;
+            if (s.type === 'ELSE') seenElse = true;
+          }
+        } else if (isSubBoundary(s)) {
+          this.pc = { line: from.line, stmt: from.stmt + 1 };
+          throw new BasicError('IF WITHOUT END IF');
+        }
+        if (found) {
+          var target = { line: line, stmt: stmt + 1 };
+          this.blockMatches[key] = target;
+          return target;
+        }
+      }
+      if (line + 1 >= this.lineNumbers.length) {
+        this.pc = { line: from.line, stmt: from.stmt + 1 };
+        throw new BasicError('IF WITHOUT END IF');
+      }
+      line++;
+      stmt = 0;
+    }
+  };
+
+  // ---- SUB ----
+
+  // プログラムじゅうの SUB を集めて { byName, byPosition } を作る。行を書き換えるまで覚えておく。
+  // SUB の中に SUB は書けない。組にならない SUB / END SUB、同じ名前の SUB はここでエラーにする。
+  Machine.prototype.subs = function () {
+    if (this.subTable) return this.subTable;
+    var table = { byName: {}, byPosition: {} };
+    var open = null;
+    var self = this;
+    var fail = function (pos, kind) {
+      self.pc = { line: pos.line, stmt: pos.stmt + 1 };
+      throw new BasicError(kind);
+    };
+    for (var line = 0; line < this.lineNumbers.length; line++) {
+      var stmts = this.statementsForScan(line, SUB_WORDS);
+      for (var stmt = 0; stmt < stmts.length; stmt++) {
+        var s = stmts[stmt];
+        if (s.type === 'SUB') {
+          if (open) fail(open, 'SUB WITHOUT END SUB');
+          if (Object.prototype.hasOwnProperty.call(table.byName, s.name)) fail({ line: line, stmt: stmt }, 'DUPLICATE DEFINITION');
+          open = { name: s.name, params: s.params, line: line, stmt: stmt, end: null };
+          table.byName[s.name] = open;
+          table.byPosition[line + ':' + stmt] = open;
+        } else if (s.type === 'ENDSUB') {
+          if (!open) fail({ line: line, stmt: stmt }, 'END SUB WITHOUT SUB');
+          open.end = { line: line, stmt: stmt };
+          open = null;
+        }
+      }
+    }
+    if (open) fail(open, 'SUB WITHOUT END SUB');
+    this.subTable = table;
+    return table;
+  };
+
+  // いちばん内側の CALL の枠。SUB の外なら null。
+  Machine.prototype.currentSubFrame = function () {
+    for (var i = this.gosubStack.length - 1; i >= 0; i--) {
+      if (this.gosubStack[i].sub) return this.gosubStack[i];
+    }
+    return null;
+  };
+
+  // name を frame の SUB の中だけの変数にして value を入れる。前の値は SUB を出るときに戻す。
+  Machine.prototype.makeLocal = function (frame, name, value) {
+    var saved = frame.sub.saved;
+    var already = saved.some(function (v) { return v.name === name; });
+    if (!already) {
+      var had = Object.prototype.hasOwnProperty.call(this.vars, name);
+      saved.push({ name: name, had: had, value: had ? this.vars[name] : undefined });
+    }
+    this.vars[name] = value;
+  };
+
+  // END SUB / EXIT SUB: いちばん内側の SUB から呼んだところへ戻る。
+  // SUB の中で GOSUB したまま戻っていなければ、その枠も捨てる。
+  Machine.prototype.leaveSub = function () {
+    var frame = this.currentSubFrame();
+    if (!frame) throw new BasicError('NOT IN SUB');
+    this.gosubStack.length = this.gosubStack.indexOf(frame);
+    var saved = frame.sub.saved;
+    for (var i = saved.length - 1; i >= 0; i--) {
+      if (saved[i].had) this.vars[saved[i].name] = saved[i].value;
+      else delete this.vars[saved[i].name];
+    }
+    this.forStack.length = frame.forDepth;
+    this.whileStack.length = frame.whileDepth;
+    if (frame.line === DIRECT) this.direct = frame.direct;
+    this.pc = { line: frame.line, stmt: frame.stmt };
   };
 
   Machine.prototype.findForFrame = function (name) {
