@@ -36,6 +36,18 @@ test('RUN name works from inside a program', () => {
   assert.match(out, /RUN\nA\nB\n$/);
 });
 
+test('a broken file does not leave half a program behind', () => {
+  Disk.add('BROKEN', ['10 PRINT 1', '70000 PRINT 2']);
+  const { out, machine } = session(['5 PRINT "KEEP"', 'RUN BROKEN', '20 PRINT 3', 'LIST'], { disk: Disk });
+  assert.match(out, /RUN BROKEN\n\?SYNTAX ERROR\n20 PRINT 3\nLIST\n5 PRINT "KEEP"\n20 PRINT 3\n$/);
+  assert.deepStrictEqual(machine.lineNumbers, [5, 20]);
+});
+
+test('RUN A$ is a syntax error, not a file name', () => {
+  const { out } = session(['RUN A$', 'LOAD B$'], { disk: Disk });
+  assert.strictEqual(out, 'RUN A$\n?SYNTAX ERROR\nLOAD B$\n?SYNTAX ERROR\n');
+});
+
 test('without a disk, disk commands are I/O ERROR', () => {
   const { out } = session(['CATALOG']);
   assert.strictEqual(out, 'CATALOG\nI/O ERROR\n');
@@ -97,8 +109,9 @@ test('unknown verbs and nouns get a reply', () => {
   }
 });
 
-test('accusing the culprit without enough evidence is not enough', () => {
-  const { out, machine } = play('CLAY1', ['ACCUSE PIERRE']);
+test('accusing the culprit without all the evidence is not enough', () => {
+  // 寝室の日記（動機）を見ないで告発しても解決しない
+  const { out, machine } = play('CLAY1', solve(CASES.CLAY1).slice(0, 6).concat(['ACCUSE PIERRE']));
   assert.match(out, /PIERRE: AND WHERE IS YOUR PROOF\?\n\.\.\.YOU NEED MORE EVIDENCE\./);
   assert.strictEqual(machine.state, 'input');
 });
@@ -115,7 +128,9 @@ test('Marie-Sierra calls every five turns, and once you have enough evidence', (
   const { out } = play('CLAY1', ['LOOK', 'LOOK', 'LOOK', 'LOOK', 'LOOK']);
   assert.match(out, /RING RING!\nMARIE-SIERRA \(ON THE PHONE\):\nCLAY\? MARIE-SIERRA\. YOUR EXPENSE/);
   const r = play('CLAY1', ['SEARCH TEA', 'TALK', 'GO KITCHEN', 'SEARCH BIN', 'TALK']);
-  assert.match(r.out, /BY MY COUNT YOU HAVE ENOUGH EVIDENCE\./);
+  assert.doesNotMatch(r.out, /ENOUGH EVIDENCE/);
+  const s = play('CLAY1', solve(CASES.CLAY1).slice(0, -1));
+  assert.match(s.out, /\(6\/6\) \*\*\n\nRING RING!\nMARIE-SIERRA \(ON THE PHONE\):\nBY MY COUNT YOU HAVE ENOUGH EVIDENCE\./);
 });
 
 test('HELP lists the commands and does not use up a turn', () => {

@@ -274,10 +274,12 @@
   };
 
   // ディスクのファイル名: CLAY1 か "CLAY1"。大文字で返す。
+  // RUN A$ のような文字列変数の名前は ?SYNTAX ERROR（変数の中身をファイル名にはしない）。
   Parser.prototype.parseFileName = function () {
-    var t = this.is('str') ? this.next() : this.expect('id');
+    var quoted = this.is('str');
+    var t = quoted ? this.next() : this.expect('id');
     var name = t.value.trim().toUpperCase();
-    if (name === '') throw new BasicError('SYNTAX');
+    if (name === '' || (!quoted && name.charAt(name.length - 1) === '$')) throw new BasicError('SYNTAX');
     return name;
   };
 

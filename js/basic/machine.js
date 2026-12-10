@@ -645,18 +645,21 @@
   };
 
   // ディスクからプログラムを読み込む。いまのプログラムと変数は消える（NEW と同じ）。
+  // 先に全部の行を確かめてから差し替えるので、読み込みに失敗したときはいまのプログラムが残る。
   Machine.prototype.loadFile = function (name) {
     var lines = this.requireDisk().read(name);
     if (!lines) throw new BasicError('FILE NOT FOUND', 'FILE NOT FOUND');
-    STATEMENTS.NEW.call(this);
+    var program = {};
     for (var i = 0; i < lines.length; i++) {
       var m = /^\s*(\d+)\s*(.*)$/.exec(lines[i]);
       if (!m) continue; // 空行など
       var n = Number(m[1]);
       if (n > Parser.MAX_LINE) throw new BasicError('SYNTAX');
-      if (m[2].trim() !== '') this.program[n] = m[2];
+      if (m[2].trim() !== '') program[n] = m[2];
     }
-    this.lineNumbers = Object.keys(this.program).map(Number).sort(function (a, b) { return a - b; });
+    STATEMENTS.NEW.call(this);
+    this.program = program;
+    this.lineNumbers = Object.keys(program).map(Number).sort(function (a, b) { return a - b; });
   };
 
   // GET 待ちのときに、押されたキーを 1 文字渡す。Enter は "\r"（CHR$(13)）。
