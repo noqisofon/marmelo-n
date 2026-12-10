@@ -11,6 +11,7 @@ function session(lines, options = {}) {
     seed: 1,
     home: () => { out += '<HOME>'; },
     disk: options.disk,
+    video: options.video,
     random: options.random
   });
   const drive = () => {

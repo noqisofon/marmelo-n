@@ -4,6 +4,7 @@
 // 状態は 'ready'（プロンプト待ち）・'running'（実行中）・'input'（INPUT 待ち）・'key'（GET の 1 キー待ち）の 4 つ。
 // 'key' のときはホストが押されたキーを 1 文字ずつ key(ch) で渡す。
 // options.home() は HOME で画面を消すとき、options.disk はディスク（CATALOG / LOAD / RUN 名前）。
+// options.video はグラフィックと画面の重ね方（js/video.js の Video）。なければグラフィックの命令は何も描かない。
 // ホストは enter(line) で 1 行渡し、state が 'running' の間 step(n) を呼び続ける。
 // こうしておくと、無限ループでもブラウザが固まらず、INPUT で止まることもできる。
 (function (root, factory) {
@@ -71,6 +72,7 @@
     this.bell = options.bell || function () {};
     this.home = options.home || function () {};
     this.disk = options.disk || null;
+    this.video = options.video || null;
     this.seedRandom(options.seed !== undefined ? options.seed : Math.floor(Math.random() * 4294967296));
     if (options.random) this.random = options.random;
 
@@ -593,6 +595,38 @@
       this.state = 'key';
     },
 
+    // ---- グラフィック ----
+    // 値の範囲は Applesoft と同じに調べる。描くのは video に任せる。
+
+    TEXT: function () {
+      if (this.video) this.video.textMode();
+    },
+
+    HGR: function () {
+      if (this.video) this.video.hgrMode();
+    },
+
+    HCOLOR: function (s) {
+      var c = Math.trunc(this.evaluateNumber(s.expr));
+      if (c < 0 || c > 7) throw new BasicError('ILLEGAL QUANTITY');
+      if (this.video) this.video.setColor(c);
+    },
+
+    HPLOT: function (s) {
+      if (s.from) {
+        var p = this.evaluatePoint(s.from);
+        if (this.video) this.video.plot(p.x, p.y);
+      }
+      for (var i = 0; i < s.to.length; i++) {
+        var q = this.evaluatePoint(s.to[i]);
+        if (this.video) this.video.lineTo(q.x, q.y);
+      }
+    },
+
+    SHOW: function (s) {
+      if (this.video) this.video.show(s.layers);
+    },
+
     // ---- ディスク（DOS 3.3 風）----
 
     CATALOG: function () {
@@ -1070,6 +1104,14 @@
     var v = Math.trunc(this.evaluateNumber(expr));
     if (v < 0 || v > 32767) throw new BasicError('ILLEGAL QUANTITY');
     return v;
+  };
+
+  // HPLOT の座標。小数は切り捨て、x は 0〜279、y は 0〜191 でなければ ?ILLEGAL QUANTITY。
+  Machine.prototype.evaluatePoint = function (point) {
+    var x = Math.trunc(this.evaluateNumber(point.x));
+    var y = Math.trunc(this.evaluateNumber(point.y));
+    if (x < 0 || x > 279 || y < 0 || y > 191) throw new BasicError('ILLEGAL QUANTITY');
+    return { x: x, y: y };
   };
 
   // 配列の要素の場所 { array, index } を返す。DIM されていなければ各次元 11 個で作る。

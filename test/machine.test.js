@@ -1182,10 +1182,10 @@ test('early-style programs with GOTO and GOSUB still run alongside SUBs', () => 
     '10 N=0',
     '20 GOSUB 100',
     '30 IF N<3 THEN 20',
-    '40 CALL SHOW(N)',
+    '40 CALL REPORT(N)',
     '50 END',
     '100 N=N+1: RETURN',
-    '200 SUB SHOW(V): PRINT "N=";V: END SUB'
+    '200 SUB REPORT(V): PRINT "N=";V: END SUB'
   ]), 'N=3\n');
 });
 
