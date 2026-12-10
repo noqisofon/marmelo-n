@@ -73,6 +73,7 @@
     this.program = {};   // 行番号 -> ソース文字列
     this.lineNumbers = []; // 昇順
     this.parsed = {};    // 行番号 -> 文の配列（実行時に必要になったら解析する）
+    this.wendMatches = {}; // "行の位置:文の位置" -> 組になる WHILE の位置。行を書き換えたら作り直す
     this.state = 'ready';
     this.column = 0;
     this.clearVariables();
@@ -91,7 +92,8 @@
     this.arrays = {};       // 配列名 -> { dims: [各次元の要素数], data: [] }
     this.arrayElements = 0; // 確保済みの要素数の合計
     this.forStack = [];
-    this.gosubStack = [];   // { line, stmt, direct, forDepth }
+    this.whileStack = [];   // { line, stmt, direct }  stmt は WHILE 文そのものの位置
+    this.gosubStack = [];   // { line, stmt, direct, forDepth, whileDepth }
   };
 
   // ---- 出力 ----
@@ -175,6 +177,7 @@
       return;
     }
     delete this.parsed[n];
+    this.wendMatches = {};
     if (body.trim() === '') {
       delete this.program[n];
     } else {
@@ -292,9 +295,49 @@
     },
 
     IF: function (s) {
-      var v = this.evaluate(s.cond);
-      var truthy = typeof v === 'number' ? v !== 0 : v !== '';
-      if (!truthy) this.pc.stmt = Infinity; // 行の残りを飛ばす
+      // 偽なら ELSE の次へ、ELSE がなければ行の残りを飛ばす
+      if (!this.truthy(s.cond)) this.pc.stmt = s.elseAt !== null ? s.elseAt : Infinity;
+    },
+
+    // THEN 側を実行し終えて ELSE に来たら、行の残り（ELSE 側）を飛ばす。
+    ELSE: function () {
+      this.pc.stmt = Infinity;
+    },
+
+    // WHILE 条件 … WEND（GW-BASIC 風）。条件が偽なら対応する WEND の次へ飛ぶ。
+    // WEND は組になる WHILE に戻って条件を調べ直す。
+    WHILE: function (s) {
+      var here = { line: this.pc.line, stmt: this.pc.stmt - 1 };
+      // 同じ WHILE の枠が残っていれば（WEND から戻った、GOTO で入り直した）それより上ごと捨てる
+      for (var i = this.whileStack.length - 1; i >= this.whileBase(); i--) {
+        var w = this.whileStack[i];
+        if (w.line === here.line && w.stmt === here.stmt && (here.line !== DIRECT || w.direct === this.direct)) {
+          this.whileStack.length = i;
+          break;
+        }
+      }
+      if (this.truthy(s.cond)) {
+        this.whileStack.push({ line: here.line, stmt: here.stmt, direct: this.direct });
+      } else {
+        this.pc = this.findWend(here);
+      }
+    },
+
+    // GW-BASIC の WEND は「いちばん最近の WHILE」に戻るので、内側のループを GOTO で抜けると
+    // 外側の WEND が内側に戻ってしまう。Marmelo は書いた位置で組になる WHILE を探し、
+    // それより内側の（GOTO で抜けた）ループの枠は捨ててから戻る。
+    WEND: function () {
+      var here = { line: this.pc.line, stmt: this.pc.stmt - 1 };
+      var target = this.findWhile(here);
+      for (var i = this.whileStack.length - 1; target && i >= this.whileBase(); i--) {
+        var w = this.whileStack[i];
+        if (w.line === target.line && w.stmt === target.stmt && (w.line !== DIRECT || w.direct === this.direct)) {
+          this.whileStack.length = i + 1;
+          this.pc = { line: w.line, stmt: w.stmt };
+          return;
+        }
+      }
+      throw new BasicError('WEND WITHOUT WHILE');
     },
 
     GOTO: function (s) {
@@ -305,7 +348,7 @@
       if (this.gosubStack.length >= MAX_GOSUB_DEPTH) throw new BasicError('OUT OF MEMORY');
       var frame = {
         line: this.pc.line, stmt: this.pc.stmt, direct: this.direct,
-        forDepth: this.forStack.length
+        forDepth: this.forStack.length, whileDepth: this.whileStack.length
       };
       this.jumpTo(s.line);
       this.gosubStack.push(frame);
@@ -325,6 +368,7 @@
       if (!frame) throw new BasicError('RETURN WITHOUT GOSUB');
       // サブルーチンの中で始めて閉じていない FOR は捨てる（Applesoft と同じ）
       this.forStack.length = frame.forDepth;
+      this.whileStack.length = frame.whileDepth;
       if (frame.line === DIRECT) this.direct = frame.direct;
       this.pc = { line: frame.line, stmt: frame.stmt };
     },
@@ -391,6 +435,7 @@
       this.program = {};
       this.lineNumbers = [];
       this.parsed = {};
+      this.wendMatches = {};
       this.clearVariables();
       this.stop();
     },
@@ -420,6 +465,83 @@
   Machine.prototype.forBase = function () {
     var g = this.gosubStack;
     return g.length ? g[g.length - 1].forDepth : 0;
+  };
+
+  // いまのサブルーチンが始まったときの WHILE の深さ。
+  Machine.prototype.whileBase = function () {
+    var g = this.gosubStack;
+    return g.length ? g[g.length - 1].whileDepth : 0;
+  };
+
+  // WHILE と WEND の組を探すときに読む行。構文に誤りのある行は実行しないので空として扱う。
+  // ただしその行に WHILE か WEND が書かれていると数えようがないので、その行の ?SYNTAX ERROR にする。
+  Machine.prototype.statementsForScan = function (line) {
+    try {
+      return this.statementsAt(line);
+    } catch (e) {
+      if (!(e instanceof BasicError) || Parser.mentionsWhile(this.program[this.lineNumbers[line]])) {
+        this.pc = { line: line, stmt: 0 };
+        throw e;
+      }
+      return [];
+    }
+  };
+
+  // from（WHILE 文の位置）に対応する WEND の次の位置を探す。
+  // 間にある WHILE と WEND を数えて入れ子を飛ばす。IF の中にあるかどうかは見ない（GW-BASIC と同じ）。
+  // 見つからなければ ?WHILE WITHOUT WEND。
+  Machine.prototype.findWend = function (from) {
+    var depth = 0;
+    var line = from.line;
+    var stmt = from.stmt + 1;
+    for (;;) {
+      var stmts = this.statementsForScan(line);
+      for (; stmt < stmts.length; stmt++) {
+        if (stmts[stmt].type === 'WHILE') {
+          depth++;
+        } else if (stmts[stmt].type === 'WEND') {
+          if (depth === 0) return { line: line, stmt: stmt + 1 };
+          depth--;
+        }
+      }
+      if (line === DIRECT || line + 1 >= this.lineNumbers.length) throw new BasicError('WHILE WITHOUT WEND');
+      line++;
+      stmt = 0;
+    }
+  };
+
+  // from（WEND 文の位置）と組になる WHILE の位置を後ろ向きに探す。なければ null。
+  // 数え方は findWend と同じ。結果は行を書き換えるまで覚えておく。
+  Machine.prototype.findWhile = function (from) {
+    var key = from.line + ':' + from.stmt;
+    if (from.line !== DIRECT && Object.prototype.hasOwnProperty.call(this.wendMatches, key)) {
+      return this.wendMatches[key];
+    }
+    var depth = 0;
+    var line = from.line;
+    var stmt = from.stmt - 1;
+    var found = null;
+    search:
+    for (;;) {
+      var stmts = this.statementsForScan(line);
+      if (stmt === null) stmt = stmts.length - 1;
+      for (; stmt >= 0; stmt--) {
+        if (stmts[stmt].type === 'WEND') {
+          depth++;
+        } else if (stmts[stmt].type === 'WHILE') {
+          if (depth === 0) {
+            found = { line: line, stmt: stmt };
+            break search;
+          }
+          depth--;
+        }
+      }
+      if (line === DIRECT || line === 0) break;
+      line--;
+      stmt = null;
+    }
+    if (from.line !== DIRECT) this.wendMatches[key] = found;
+    return found;
   };
 
   Machine.prototype.findForFrame = function (name) {
@@ -548,6 +670,12 @@
   Machine.prototype.lookup = function (name) {
     if (Object.prototype.hasOwnProperty.call(this.vars, name)) return this.vars[name];
     return isStringName(name) ? '' : 0;
+  };
+
+  // IF や WHILE の条件。数は 0 以外、文字列は空でなければ真。
+  Machine.prototype.truthy = function (expr) {
+    var v = this.evaluate(expr);
+    return typeof v === 'number' ? v !== 0 : v !== '';
   };
 
   Machine.prototype.evaluateNumber = function (expr) {

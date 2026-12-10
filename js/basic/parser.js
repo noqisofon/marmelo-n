@@ -1,11 +1,15 @@
 // 構文解析: トークン列を文（statement）の配列にする。
 // 1 行は ':' で区切られた文の並び。IF は「条件が偽なら行の残りを飛ばす」文として表し、
 // IF X THEN 100 は [IF X] [GOTO 100] の 2 文になる。
+// ELSE は「行の残りを飛ばす」文で、対応する IF は偽のとき ELSE の次の文へ飛ぶ（elseAt）。
+// IF X THEN A ELSE B は [IF X elseAt=3] [A] [ELSE] [B]。ELSE はいちばん近い、まだ ELSE のない IF と組になる。
 //
 // 文の形:
 //   { type: 'PRINT', items: [{ expr } | { sep: ';' | ',' }] }
 //   { type: 'LET', name, subs, expr }           subs は配列要素なら添字の式の配列、普通の変数なら null
-//   { type: 'IF', cond }
+//   { type: 'IF', cond, elseAt }                elseAt は ELSE の次の文の位置、ELSE がなければ null
+//   { type: 'ELSE' }
+//   { type: 'WHILE', cond } { type: 'WEND' }
 //   { type: 'GOTO', line } { type: 'GOSUB', line } { type: 'RETURN' }
 //   { type: 'ON', expr, kind, lines }           kind は 'GOTO' か 'GOSUB'、lines は行番号の配列
 //   { type: 'DIM', arrays: [{ name, dims }] }    dims は大きさの式の配列
@@ -56,8 +60,9 @@
     return t;
   };
 
+  // ELSE の前は ':' がなくても文が終わる（IF X THEN PRINT 1 ELSE PRINT 2）。
   Parser.prototype.atStatementEnd = function () {
-    return this.is('eol') || this.is('op', ':');
+    return this.is('eol') || this.is('op', ':') || this.is('kw', 'ELSE');
   };
 
   // ---- 文 ----
@@ -69,11 +74,27 @@
       if (this.is('eol')) break;
       this.parseStatement(stmts);
       if (this.is('eol')) break;
-      // IF ... THEN の直後は ':' なしで文が続く。それ以外は ':' 必須。
-      if (stmts[stmts.length - 1].type !== 'IF') this.expect('op', ':');
+      // IF ... THEN と ELSE の直後、ELSE の手前は ':' なしで文が続く。それ以外は ':' 必須。
+      var last = stmts[stmts.length - 1].type;
+      if (last !== 'IF' && last !== 'ELSE' && !this.is('kw', 'ELSE')) this.expect('op', ':');
     }
+    matchElses(stmts);
     return stmts;
   };
+
+  // ELSE をいちばん近い、まだ ELSE のない IF と組にする。組になる IF がなければ ?SYNTAX ERROR。
+  function matchElses(stmts) {
+    var open = [];
+    for (var i = 0; i < stmts.length; i++) {
+      if (stmts[i].type === 'IF') {
+        open.push(stmts[i]);
+      } else if (stmts[i].type === 'ELSE') {
+        var s = open.pop();
+        if (!s) throw new BasicError('SYNTAX');
+        s.elseAt = i + 1;
+      }
+    }
+  }
 
   // 文を 1 つ（IF THEN n のときは 2 つ）stmts に積む。
   Parser.prototype.parseStatement = function (stmts) {
@@ -105,6 +126,18 @@
         return;
       case 'RETURN':
         stmts.push({ type: 'RETURN' });
+        return;
+      case 'ELSE':
+        // ELSE 200 は ELSE GOTO 200
+        stmts.push({ type: 'ELSE' });
+        if (this.is('num')) stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
+        else if (this.atStatementEnd()) throw new BasicError('SYNTAX');
+        return;
+      case 'WHILE':
+        stmts.push({ type: 'WHILE', cond: this.parseExpr() });
+        return;
+      case 'WEND':
+        stmts.push({ type: 'WEND' });
         return;
       case 'DIM':
         stmts.push(this.parseDim());
@@ -191,7 +224,7 @@
 
   Parser.prototype.parseIf = function (stmts) {
     var cond = this.parseExpr();
-    stmts.push({ type: 'IF', cond: cond });
+    stmts.push({ type: 'IF', cond: cond, elseAt: null });
     if (this.accept('kw', 'GOTO')) {
       stmts.push({ type: 'GOTO', line: this.parseLineNumber() });
       return;
@@ -355,5 +388,17 @@
     return new Parser(Lexer.tokenize(src)).parseLine();
   }
 
-  return { parseLine: parseLine, MAX_LINE: MAX_LINE };
+  // 構文に誤りのある行に WHILE / WEND が書かれているか（WHILE が偽のときに飛ばす行の下調べ用）。
+  // 字句解析でもつまずく行は、書かれているかもしれないので true。
+  function mentionsWhile(src) {
+    var tokens;
+    try {
+      tokens = Lexer.tokenize(src);
+    } catch (e) {
+      return true;
+    }
+    return tokens.some(function (t) { return t.type === 'kw' && (t.value === 'WHILE' || t.value === 'WEND'); });
+  }
+
+  return { parseLine: parseLine, mentionsWhile: mentionsWhile, MAX_LINE: MAX_LINE };
 });

@@ -23,6 +23,17 @@ Apple II のエミュレーターのようなそうじゃないようななに�
 RUN
 ```
 
+後期版の `WHILE` と `ELSE` を使うと GOTO なしで書けます。
+
+```
+10 N=INT(RND(1)*100)+1: G=0: T=0
+20 WHILE G<>N
+30 INPUT "KAZU? ";G: T=T+1
+40 IF G<N THEN PRINT "MOTTO OOKII" ELSE IF G>N THEN PRINT "MOTTO CHIISAI"
+50 WEND
+60 PRINT "ATARI! ";T;" KAI DE ATETA"
+```
+
 いまわかるもの:
 
 - コマンド: `RUN [行]` `LIST [n][-m]` `NEW`、行番号だけ打つとその行を消す
@@ -31,6 +42,10 @@ RUN
 - 配列: `DIM A(N)` で添字 0〜N。DIM しないで使うと各次元 0〜10 で自動的にできる。何次元でも可。`A` と `A(1)` は別物
 - 関数: `RND(x)` `INT(x)` `ABS(x)`
 - 文字列関数: `LEN(s$)` `LEFT$(s$,n)` `RIGHT$(s$,n)` `MID$(s$,i[,n])` `STR$(x)` `VAL(s$)` `CHR$(n)` `ASC(s$)`。文字列は 255 文字まで（超えると `?STRING TOO LONG`）。`PRINT CHR$(7)` でベルが鳴る
+- 後期版の構文（Applesoft にはない。GW-BASIC 風）:
+  - `IF … THEN 文|行 ELSE 文|行`。どちら側も行末か次の `ELSE` まで続く。`ELSE` はいちばん近い、まだ `ELSE` のない `IF` と組になるので `IF A THEN … ELSE IF B THEN … ELSE …` と書ける。`ELSE` の前の `:` はあってもなくてもいい
+  - `WHILE 条件` … `WEND`。何行にまたがってもよく、入れ子にもできる。条件が偽なら対応する `WEND` の次へ飛ぶ。`?WHILE WITHOUT WEND` `?WEND WITHOUT WHILE`
+  - `WHILE` と `WEND` の組は `IF` の中かどうかを見ずに数えるので、`IF … THEN WEND` のように `IF` の中に `WEND` を書かないでください（後ろの `WEND` が組を見つけられず `?WEND WITHOUT WHILE` になる）。ループを途中で次に進めたいときは `GOTO` で最後の `WEND` へ飛びます
 - `Ctrl-C` で実行を止める（`BREAK IN 10`）
 - エラーは Applesoft 風（`?SYNTAX ERROR IN 20` など）
 
@@ -44,6 +59,8 @@ RUN
 - `ASC` は 256 以上の番号も返します（`ASC("あ")` は 12354）。`CHR$` は 0〜255 だけなので、そういう文字は往復できません
 - `GOSUB` の入れ子は 1000 段まで（本物はスタックが小さく、深く入れ子にすると `?OUT OF MEMORY`）。配列の要素は合計 100 万個まで
 - `ON X GOTO 100,200,ZZ` のように行番号の並びに誤りがあると、どれが選ばれても `?SYNTAX ERROR` です（本物は選ばれた番号より後ろを読まないので、手前が選ばれれば通る）
+- `WEND` は書いた位置で組になる `WHILE` に戻ります（GW-BASIC は「いちばん最近に実行した `WHILE`」に戻るので、内側のループを `GOTO` で抜けると外側の `WEND` が内側に戻ってしまう）。そのため `GOTO` で `WHILE` を抜けても大丈夫です。逆に、`WHILE` を通らずに `GOTO` でループの中に飛び込むと `?WEND WITHOUT WHILE` になります
+- `ELSE` `WHILE` `WEND` はキーワードなので変数名には使えません（後期版で増えたキーワード）
 - `NOT` は比較より弱く結びつきます。`IF NOT X = 5` は `NOT (X = 5)` と読みます（本物は `(NOT X) = 5`）。そのため `PRINT NOT 1 + 1` は本物だと 1、Marmelo だと 0 です
 
 中身は `js/basic/` にあり、字句解析（lexer）→ 構文解析（parser）→ 実行機械（machine）に分かれています。

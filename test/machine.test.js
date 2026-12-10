@@ -686,3 +686,201 @@ test('text before CHR$(7) is written before the bell rings', () => {
   while (m.state === 'running') m.step(100);
   assert.deepStrictEqual(events.join('|'), 'HELLO|<BELL>|!|\n');
 });
+
+// ---- ELSE（1 行の IF … THEN … ELSE …、GW-BASIC 風）----
+
+test('IF THEN ELSE runs one side', () => {
+  assert.strictEqual(direct('IF 1 THEN PRINT "A" ELSE PRINT "B"'), 'A\n');
+  assert.strictEqual(direct('IF 0 THEN PRINT "A" ELSE PRINT "B"'), 'B\n');
+});
+
+test('each side runs up to ELSE or the end of the line', () => {
+  assert.strictEqual(direct('IF 1 THEN PRINT "A": PRINT "B" ELSE PRINT "C": PRINT "D"'), 'A\nB\n');
+  assert.strictEqual(direct('IF 0 THEN PRINT "A": PRINT "B" ELSE PRINT "C": PRINT "D"'), 'C\nD\n');
+});
+
+test('a colon before ELSE is allowed', () => {
+  assert.strictEqual(direct('IF 0 THEN PRINT "A": ELSE PRINT "B"'), 'B\n');
+});
+
+test('ELSE with a line number jumps there', () => {
+  const prog = (x) => ['10 X=' + x, '20 IF X THEN 100 ELSE 200', '100 PRINT "A": END', '200 PRINT "B"'];
+  assert.strictEqual(run(prog(1)), 'A\n');
+  assert.strictEqual(run(prog(0)), 'B\n');
+  assert.strictEqual(run(['10 IF 0 GOTO 100 ELSE 200', '100 PRINT "A": END', '200 PRINT "B"']), 'B\n');
+});
+
+test('ELSE pairs with the nearest IF that has no ELSE yet', () => {
+  const line = (a, b) => 'A=' + a + ':B=' + b +
+    ':IF A THEN IF B THEN PRINT "AB" ELSE PRINT "A" ELSE PRINT "NONE"';
+  const show = (l) => direct(l);
+  assert.strictEqual(show(line(1, 1)), 'AB\n');
+  assert.strictEqual(show(line(1, 0)), 'A\n');
+  assert.strictEqual(show(line(0, 1)), 'NONE\n');
+  // ELSE が 1 つなら内側の IF のもの。外側が偽なら何もしない
+  assert.strictEqual(show('IF 0 THEN IF 1 THEN PRINT "X" ELSE PRINT "Y"'), '');
+});
+
+test('ELSE IF chains', () => {
+  const prog = (x) => [
+    '10 X=' + x,
+    '20 IF X=1 THEN PRINT "ONE" ELSE IF X=2 THEN PRINT "TWO" ELSE PRINT "MANY"'
+  ];
+  assert.strictEqual(run(prog(1)), 'ONE\n');
+  assert.strictEqual(run(prog(2)), 'TWO\n');
+  assert.strictEqual(run(prog(3)), 'MANY\n');
+});
+
+test('ELSE without an IF, or with nothing after it, is a syntax error', () => {
+  assert.strictEqual(direct('PRINT 1 ELSE PRINT 2'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('ELSE PRINT 2'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN PRINT 1 ELSE'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN PRINT 1 ELSE PRINT 2 ELSE PRINT 3'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('IF 1 THEN ELSE PRINT 2'), '?SYNTAX ERROR\n');
+});
+
+test('old-style IF without ELSE still skips the rest of the line', () => {
+  assert.strictEqual(direct('IF 0 THEN PRINT "A": PRINT "B"'), '');
+});
+
+// ---- WHILE … WEND（GW-BASIC 風）----
+
+test('WHILE repeats while the condition is true', () => {
+  assert.strictEqual(run([
+    '10 I=1',
+    '20 WHILE I<=3',
+    '30 PRINT I;',
+    '40 I=I+1',
+    '50 WEND',
+    '60 PRINT " DONE"'
+  ]), '123 DONE\n');
+});
+
+test('a false WHILE skips to after its WEND', () => {
+  assert.strictEqual(run(['10 WHILE 0', '20 PRINT "NO"', '30 WEND: PRINT "AFTER"']), 'AFTER\n');
+});
+
+test('WHILE loops nest', () => {
+  assert.strictEqual(run([
+    '10 I=0',
+    '20 WHILE I<2',
+    '30 J=0',
+    '40 WHILE J<2: PRINT I;J;" ";: J=J+1: WEND',
+    '50 I=I+1',
+    '60 WEND'
+  ]), '00 01 10 11 ');
+});
+
+test('a false WHILE skips over nested loops', () => {
+  assert.strictEqual(run([
+    '10 WHILE 0',
+    '20 WHILE 1: PRINT "IN": WEND',
+    '30 WEND',
+    '40 PRINT "OUT"'
+  ]), 'OUT\n');
+});
+
+test('WHILE works on one line in direct mode', () => {
+  assert.strictEqual(direct('I=0: WHILE I<3: PRINT I;: I=I+1: WEND: PRINT'), '012\n');
+});
+
+test('WHILE accepts a string condition', () => {
+  assert.strictEqual(direct('A$="XXX": WHILE A$<>"": PRINT A$: A$=MID$(A$,2): WEND'), 'XXX\nXX\nX\n');
+});
+
+test('WHILE without WEND and WEND without WHILE', () => {
+  assert.strictEqual(run(['10 WHILE 0', '20 PRINT 1']), '?WHILE WITHOUT WEND ERROR IN 10\n');
+  assert.strictEqual(run(['10 PRINT 1', '20 WEND']), '1\n?WEND WITHOUT WHILE ERROR IN 20\n');
+  assert.strictEqual(direct('WHILE 0: PRINT 1'), '?WHILE WITHOUT WEND ERROR\n');
+});
+
+test('a false WHILE silently skips broken lines, unless they mention WHILE or WEND', () => {
+  assert.strictEqual(run(['10 WHILE 0', '20 FOO BAR', '30 WEND', '40 PRINT "OK"']), 'OK\n');
+  assert.strictEqual(run(['10 WHILE 0', '20 WEND FOO', '30 WEND']), '?SYNTAX ERROR IN 20\n');
+});
+
+test('GOTO back into a WHILE does not pile up loops', () => {
+  const { machine } = session([
+    '10 N=0',
+    '20 WHILE 1',
+    '30 N=N+1: IF N<50 THEN 20',
+    '40 END',
+    'RUN'
+  ]);
+  assert.strictEqual(machine.whileStack.length, 1);
+});
+
+test('RETURN drops loops started in the subroutine', () => {
+  assert.strictEqual(run([
+    '10 GOSUB 100: PRINT "BACK"',
+    '20 WEND',
+    '100 WHILE 1: RETURN'
+  ]), 'BACK\n?WEND WITHOUT WHILE ERROR IN 20\n');
+});
+
+test('WEND inside a subroutine does not see outer loops', () => {
+  assert.strictEqual(run([
+    '10 WHILE 1: GOSUB 100',
+    '20 WEND',
+    '100 WEND'
+  ]), '?WEND WITHOUT WHILE ERROR IN 100\n');
+});
+
+test('WHILE and ELSE together: a guessing game loop', () => {
+  assert.strictEqual(run([
+    '10 N=42: G=0',
+    '20 WHILE G<>N',
+    '30 INPUT "? ";G',
+    '40 IF G<N THEN PRINT "UP" ELSE IF G>N THEN PRINT "DOWN" ELSE PRINT "HIT"',
+    '50 WEND'
+  ], { inputs: ['10', '50', '42'] }), '? 10\nUP\n? 50\nDOWN\n? 42\nHIT\n');
+});
+
+test('LIST shows WHILE and ELSE as typed', () => {
+  const { out } = session(['10 WHILE X<3: X=X+1: WEND', '20 IF X THEN 30 ELSE 40', 'LIST']);
+  assert.match(out, /LIST\n10 WHILE X<3: X=X\+1: WEND\n20 IF X THEN 30 ELSE 40\n$/);
+});
+
+test('leaving an inner WHILE with GOTO does not confuse the outer WEND', () => {
+  assert.strictEqual(run([
+    '10 J=0',
+    '20 WHILE J<2',
+    '30 J=J+1: I=0',
+    '40 WHILE 1',
+    '50 I=I+1: IF I=2 THEN 70',
+    '60 WEND',
+    '70 PRINT "J";J',
+    '80 WEND',
+    '90 PRINT "END"'
+  ]), 'J1\nJ2\nEND\n');
+});
+
+test('WEND goes back to the WHILE it is written with, not the latest one', () => {
+  const { out, machine } = session([
+    '10 N=0',
+    '20 WHILE N<3',
+    '30 N=N+1',
+    '40 WHILE 1: GOTO 60: WEND',
+    '60 WEND',
+    '70 PRINT N',
+    'RUN'
+  ]);
+  assert.match(out, /RUN\n3\n$/);
+  assert.strictEqual(machine.whileStack.length, 0);
+});
+
+test('WEND whose WHILE never ran is WEND WITHOUT WHILE', () => {
+  assert.strictEqual(run(['10 GOTO 30', '20 WHILE 1', '30 WEND']), '?WEND WITHOUT WHILE ERROR IN 30\n');
+});
+
+test('editing a line re-pairs WEND with WHILE', () => {
+  const { out } = session([
+    '10 I=0',
+    '20 WHILE I<2: I=I+1',
+    '30 PRINT I;: WEND',
+    'RUN',
+    '20 PRINT "A";: WHILE I<2: I=I+1',
+    'RUN'
+  ]);
+  assert.match(out, /RUN\nA12$/);
+});
