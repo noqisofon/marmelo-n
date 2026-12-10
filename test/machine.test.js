@@ -563,3 +563,126 @@ test('LIST shows ON as typed', () => {
 test('names that start with ON are still variables', () => {
   assert.strictEqual(run(['10 ONE=2: ON ONE GOTO 100,200'].concat(ON_TARGETS)), 'B\n');
 });
+
+// ---- 文字列関数 ----
+
+test('LEN counts characters', () => {
+  assert.strictEqual(direct('PRINT LEN("HELLO");LEN("")'), '50\n');
+});
+
+test('LEFT$, RIGHT$ and MID$ cut strings', () => {
+  assert.strictEqual(direct('A$="MARMELO":PRINT LEFT$(A$,3);"/";RIGHT$(A$,4);"/";MID$(A$,2,3);"/";MID$(A$,5)'),
+    'MAR/MELO/ARM/ELO\n');
+});
+
+test('substring lengths past the end are clipped, 0 gives an empty string', () => {
+  assert.strictEqual(direct('PRINT LEFT$("AB",10);RIGHT$("AB",10);"[";MID$("AB",5);LEFT$("AB",0);RIGHT$("AB",0);MID$("AB",1,0);"]"'),
+    'ABAB[]\n');
+});
+
+test('substring counts are truncated', () => {
+  assert.strictEqual(direct('PRINT LEFT$("ABCD",2.9);MID$("ABCD",2.5,1.9)'), 'ABB\n');
+});
+
+test('bad substring counts are ILLEGAL QUANTITY', () => {
+  for (const expr of ['LEFT$("A",-1)', 'LEFT$("A",256)', 'RIGHT$("A",-1)', 'MID$("A",0)', 'MID$("A",256)', 'MID$("A",1,-1)']) {
+    assert.strictEqual(direct('PRINT ' + expr), '?ILLEGAL QUANTITY ERROR\n', expr);
+  }
+});
+
+test('MID$ needs 2 or 3 arguments', () => {
+  assert.strictEqual(direct('PRINT MID$("A")'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('PRINT MID$("A",1,1,1)'), '?SYNTAX ERROR\n');
+});
+
+test('STR$ formats like PRINT, without a leading space', () => {
+  assert.strictEqual(direct('PRINT "[";STR$(5);"][";STR$(-1/4);"][";STR$(1E10);"]"'), '[5][-.25][1E+10]\n');
+});
+
+test('VAL reads the leading number', () => {
+  assert.strictEqual(direct('PRINT VAL("12");" ";VAL("-3.5E2");" ";VAL("12ABC");" ";VAL("ABC");" ";VAL("")'),
+    '12 -350 12 0 0\n');
+  assert.strictEqual(direct('PRINT VAL(" 1 2 ");" ";VAL(".5");" ";VAL("1.2.3");" ";VAL("+7")'), '12 .5 1.2 7\n');
+});
+
+test('VAL of a huge number overflows', () => {
+  assert.strictEqual(direct('PRINT VAL("1E999")'), '?OVERFLOW ERROR\n');
+});
+
+test('CHR$ and ASC convert between characters and codes', () => {
+  assert.strictEqual(direct('PRINT CHR$(65);CHR$(66.7);ASC("A");ASC("ABC")'), 'AB6565\n');
+  assert.strictEqual(direct('PRINT ASC(CHR$(200))'), '200\n');
+});
+
+test('ASC of an empty string and bad CHR$ codes are ILLEGAL QUANTITY', () => {
+  assert.strictEqual(direct('PRINT ASC("")'), '?ILLEGAL QUANTITY ERROR\n');
+  assert.strictEqual(direct('PRINT CHR$(256)'), '?ILLEGAL QUANTITY ERROR\n');
+  assert.strictEqual(direct('PRINT CHR$(-1)'), '?ILLEGAL QUANTITY ERROR\n');
+});
+
+test('printing CHR$ codes works like the Apple II screen', () => {
+  // 128 以上は上位ビットを落とす、13 は改行、そのほかの制御文字は出ない
+  assert.strictEqual(direct('PRINT CHR$(193);"X";CHR$(13);"Y";CHR$(1);"Z"'), 'AX\nYZ\n');
+});
+
+test('CHR$(7) rings the bell', () => {
+  let rang = 0;
+  const m = new Machine({ write: () => {}, bell: () => { rang++; } });
+  m.enter('PRINT CHR$(7);CHR$(135)');
+  while (m.state === 'running') m.step(100);
+  assert.strictEqual(rang, 2);
+});
+
+test('string functions check argument types', () => {
+  assert.strictEqual(direct('PRINT LEN(1)'), '?TYPE MISMATCH ERROR\n');
+  assert.strictEqual(direct('PRINT LEFT$(1,1)'), '?TYPE MISMATCH ERROR\n');
+  assert.strictEqual(direct('PRINT LEFT$("A","B")'), '?TYPE MISMATCH ERROR\n');
+  assert.strictEqual(direct('PRINT STR$("A")'), '?TYPE MISMATCH ERROR\n');
+  assert.strictEqual(direct('A=LEFT$("A",1)'), '?TYPE MISMATCH ERROR\n');
+});
+
+test('string function names cannot be arrays', () => {
+  assert.strictEqual(direct('DIM LEN(5)'), '?SYNTAX ERROR\n');
+  assert.strictEqual(direct('LEFT$(1)="A"'), '?SYNTAX ERROR\n');
+});
+
+test('strings longer than 255 characters are STRING TOO LONG', () => {
+  const { out } = session([
+    '10 A$="X"',
+    '20 FOR I=1 TO 300',
+    '30 A$=A$+"X"',
+    '40 NEXT',
+    'RUN',
+    'PRINT LEN(A$)'
+  ]);
+  assert.match(out, /\?STRING TOO LONG ERROR IN 30\n/);
+  assert.match(out, /PRINT LEN\(A\$\)\n255\n/);
+});
+
+test('a program that reverses a string', () => {
+  assert.strictEqual(run([
+    '10 A$="MARMELO":B$=""',
+    '20 FOR I=LEN(A$) TO 1 STEP -1',
+    '30 B$=B$+MID$(A$,I,1)',
+    '40 NEXT',
+    '50 PRINT B$'
+  ]), 'OLEMRAM\n');
+});
+
+test('string literals longer than 255 characters are STRING TOO LONG', () => {
+  assert.strictEqual(direct('A$="' + 'X'.repeat(256) + '"'), '?STRING TOO LONG ERROR\n');
+  assert.strictEqual(direct('PRINT LEN("' + 'X'.repeat(255) + '")'), '255\n');
+});
+
+test('INPUT of more than 255 characters is STRING TOO LONG', () => {
+  const out = run(['10 INPUT A$', '20 PRINT LEN(A$)'], { inputs: ['X'.repeat(300)] });
+  assert.match(out, /\?STRING TOO LONG ERROR IN 10\n/);
+});
+
+test('text before CHR$(7) is written before the bell rings', () => {
+  const events = [];
+  const m = new Machine({ write: (s) => events.push(s), bell: () => events.push('<BELL>') });
+  m.enter('PRINT "HELLO";CHR$(7);"!"');
+  while (m.state === 'running') m.step(100);
+  assert.deepStrictEqual(events.join('|'), 'HELLO|<BELL>|!|\n');
+});

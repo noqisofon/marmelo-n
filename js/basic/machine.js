@@ -25,6 +25,8 @@
   var MAX_ARRAY_ELEMENTS = 1000000;
   // DIM しないで使った配列は、各次元 0〜10 で自動的に確保される（Applesoft と同じ）。
   var AUTO_DIM_SIZE = 11;
+  // 文字列の長さの上限。超えると ?STRING TOO LONG（Applesoft と同じ）。
+  var MAX_STRING = 255;
 
   // ---- 数値の表示（Applesoft 風: 0.5 は .5、有効数字 9 桁）----
 
@@ -64,6 +66,7 @@
   function Machine(options) {
     options = options || {};
     this.write = options.write || function () {};
+    this.bell = options.bell || function () {};
     this.seedRandom(options.seed !== undefined ? options.seed : Math.floor(Math.random() * 4294967296));
     if (options.random) this.random = options.random;
 
@@ -93,15 +96,35 @@
 
   // ---- 出力 ----
 
+  // 画面に出す。CHR$ で作った文字は Apple II の COUT 風に扱う:
+  // 128 以上は上位ビットを落とす、CHR$(13) は改行、CHR$(7) はベル、そのほかの制御文字は何も出さない。
   Machine.prototype.print = function (text) {
+    var out = '';
     for (var i = 0; i < text.length; i++) {
-      if (text.charAt(i) === '\n') {
+      var code = text.charCodeAt(i);
+      if (code >= 128 && code < 256) code -= 128;
+      var c;
+      if (code === 10 || code === 13) {
+        c = '\n';
+      } else if (code === 7) {
+        // ベルの前の文字を先に出してから鳴らす
+        if (out !== '') this.write(out);
+        out = '';
+        this.bell();
+        continue;
+      } else if (code < 32 || code === 127) {
+        continue;
+      } else {
+        c = String.fromCharCode(code);
+      }
+      out += c;
+      if (c === '\n') {
         this.column = 0;
       } else {
         this.column = (this.column + 1) % COLS;
       }
     }
-    this.write(text);
+    if (out !== '') this.write(out);
   };
 
   Machine.prototype.newlineIfNeeded = function () {
@@ -464,6 +487,8 @@
 
   // LET や INPUT の代入先（{ name, subs }）に代入する。
   Machine.prototype.assignTarget = function (target, value) {
+    // INPUT で長い文字列を打ったときなど。
+    if (typeof value === 'string' && value.length > MAX_STRING) throw new BasicError('STRING TOO LONG');
     if (!target.subs) {
       this.assign(target.name, value);
       return;
@@ -534,7 +559,9 @@
   Machine.prototype.evaluate = function (e) {
     switch (e.k) {
       case 'num': return e.v;
-      case 'str': return e.v;
+      case 'str':
+        if (e.v.length > MAX_STRING) throw new BasicError('STRING TOO LONG');
+        return e.v;
       case 'var': return this.lookup(e.name);
       case 'un':
         var x = this.evaluateNumber(e.e);
@@ -559,7 +586,9 @@
 
     if (typeof l === 'string') {
       switch (op) {
-        case '+': return l + r;
+        case '+':
+          if (l.length + r.length > MAX_STRING) throw new BasicError('STRING TOO LONG');
+          return l + r;
         case '=': return bool(l === r);
         case '<>': return bool(l !== r);
         case '<': return bool(l < r);
@@ -612,8 +641,58 @@
       }
     },
     INT: { args: ['num'], fn: function (x) { return Math.floor(x); } },
-    ABS: { args: ['num'], fn: function (x) { return Math.abs(x); } }
+    ABS: { args: ['num'], fn: function (x) { return Math.abs(x); } },
+
+    // ---- 文字列関数 ----
+    LEN: { args: ['str'], fn: function (s) { return s.length; } },
+    // LEFT$(S$,N) 先頭 N 文字。N は 0〜255（小数は切り捨て）。
+    LEFT$: { args: ['str', 'num'], fn: function (s, n) { return s.slice(0, byteArg(n)); } },
+    // RIGHT$(S$,N) 末尾 N 文字。
+    RIGHT$: {
+      args: ['str', 'num'],
+      fn: function (s, n) { n = byteArg(n); return n === 0 ? '' : s.slice(-n); }
+    },
+    // MID$(S$,I[,N]) I 文字目から N 文字（省略すると最後まで）。I は 1〜255、N は 0〜255。
+    MID$: {
+      args: ['str', 'num', 'num'], min: 2,
+      fn: function (s, i, n) {
+        i = byteArg(i);
+        if (i === 0) throw new BasicError('ILLEGAL QUANTITY');
+        n = n === undefined ? MAX_STRING : byteArg(n);
+        return s.substr(i - 1, n);
+      }
+    },
+    // STR$(X) は PRINT と同じ書き方の文字列（先頭に空白は付かない）。
+    STR$: { args: ['num'], fn: function (x) { return formatNumber(x); } },
+    VAL: { args: ['str'], fn: function (s) { return parseValue(s); } },
+    // CHR$(N) N は 0〜255。
+    CHR$: { args: ['num'], fn: function (n) { return String.fromCharCode(byteArg(n)); } },
+    // ASC(S$) 先頭の文字の番号。空文字列は ?ILLEGAL QUANTITY。
+    ASC: {
+      args: ['str'],
+      fn: function (s) {
+        if (s === '') throw new BasicError('ILLEGAL QUANTITY');
+        return s.charCodeAt(0);
+      }
+    }
   };
+
+  // 文字数や文字の番号に使う引数。小数は切り捨て、0〜255 でなければ ?ILLEGAL QUANTITY。
+  function byteArg(x) {
+    var v = Math.trunc(x);
+    if (v < 0 || v > 255) throw new BasicError('ILLEGAL QUANTITY');
+    return v;
+  }
+
+  // VAL: 先頭から数として読めるところまでを読む。空白は無視（"1 2" は 12）、読めなければ 0。
+  function parseValue(s) {
+    var t = s.replace(/ /g, '').toUpperCase();
+    var m = /^[+-]?(\d*\.?\d*)(E[+-]?\d+)?/.exec(t);
+    if (!/\d/.test(m[1])) return 0;
+    var v = parseFloat(m[0]);
+    if (!isFinite(v)) throw new BasicError('OVERFLOW');
+    return v;
+  }
 
   Machine.prototype.callFunction = function (e) {
     var def = FUNCTIONS[e.name];

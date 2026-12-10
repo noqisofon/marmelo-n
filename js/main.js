@@ -16,7 +16,7 @@
   var powered = false;
   var running = false;
 
-  var machine = new root.Marmelo.Machine({ write: write });
+  var machine = new root.Marmelo.Machine({ write: write, bell: root.Marmelo.Beep.bell });
 
   // ---- 画面 ----
 
