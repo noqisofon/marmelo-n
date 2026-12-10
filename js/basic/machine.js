@@ -320,7 +320,7 @@
     ELSE: function (s) {
       if (s.block) {
         this.checkNotDirect();
-        this.pc = this.findBlockTarget(this.here(), 'end');
+        this.leaveBranch();
         return;
       }
       this.pc.stmt = Infinity;
@@ -330,7 +330,7 @@
     // （条件を調べるのは、前の枝を飛ばしてきたとき。enterNextBranch を見よ）
     ELSEIF: function () {
       this.checkNotDirect();
-      this.pc = this.findBlockTarget(this.here(), 'end');
+      this.leaveBranch();
     },
 
     ENDIF: function () {
@@ -556,7 +556,7 @@
     return g.length ? g[g.length - 1].whileDepth : 0;
   };
 
-  var WHILE_WORDS = ['WHILE', 'WEND'];
+  var WHILE_WORDS = ['WHILE', 'WEND', 'SUB'];
   var BLOCK_WORDS = ['IF', 'ELSE', 'ELSEIF', 'SUB'];
   var SUB_WORDS = ['SUB'];
 
@@ -576,7 +576,7 @@
 
   // from（WHILE 文の位置）に対応する WEND の次の位置を探す。
   // 間にある WHILE と WEND を数えて入れ子を飛ばす。IF の中にあるかどうかは見ない（GW-BASIC と同じ）。
-  // 見つからなければ ?WHILE WITHOUT WEND。
+  // SUB か END SUB に着いたらそこでやめる（WHILE は SUB をまたげない）。見つからなければ ?WHILE WITHOUT WEND。
   Machine.prototype.findWend = function (from) {
     var depth = 0;
     var line = from.line;
@@ -584,6 +584,7 @@
     for (;;) {
       var stmts = this.statementsForScan(line);
       for (; stmt < stmts.length; stmt++) {
+        if (isSubBoundary(stmts[stmt])) throw new BasicError('WHILE WITHOUT WEND');
         if (stmts[stmt].type === 'WHILE') {
           depth++;
         } else if (stmts[stmt].type === 'WEND') {
@@ -598,7 +599,7 @@
   };
 
   // from（WEND 文の位置）と組になる WHILE の位置を後ろ向きに探す。なければ null。
-  // 数え方は findWend と同じ。結果は行を書き換えるまで覚えておく。
+  // 数え方と SUB の境でやめるのは findWend と同じ。結果は行を書き換えるまで覚えておく。
   Machine.prototype.findWhile = function (from) {
     var key = from.line + ':' + from.stmt;
     if (from.line !== DIRECT && Object.prototype.hasOwnProperty.call(this.wendMatches, key)) {
@@ -613,6 +614,7 @@
       var stmts = this.statementsForScan(line);
       if (stmt === null) stmt = stmts.length - 1;
       for (; stmt >= 0; stmt--) {
+        if (isSubBoundary(stmts[stmt])) break search;
         if (stmts[stmt].type === 'WEND') {
           depth++;
         } else if (stmts[stmt].type === 'WHILE') {
@@ -630,6 +632,14 @@
     if (from.line !== DIRECT) this.wendMatches[key] = found;
     return found;
   };
+
+  function isSubBoundary(s) {
+    return s.type === 'SUB' || s.type === 'ENDSUB';
+  }
+
+  function isBlockIf(s) {
+    return s.type === 'IF' && s.block;
+  }
 
   // いま実行している文の位置。
   Machine.prototype.here = function () {
@@ -655,6 +665,51 @@
     }
   };
 
+  // 枝を実行し終えて ELSE / ELSEIF に来たら END IF の次へ飛ぶ。
+  // 組になるブロック IF が前になければ ?ELSE WITHOUT IF（1 行 IF の ELSE を次の行に書いたときなど）。
+  Machine.prototype.leaveBranch = function () {
+    var here = this.here();
+    if (!this.findBlockIf(here)) throw new BasicError('ELSE WITHOUT IF');
+    this.pc = this.findBlockTarget(here, 'end');
+  };
+
+  // from（ELSE / ELSEIF の位置）と組になるブロック IF があるかを後ろ向きに探す。
+  // 間のブロック IF と END IF を数えて入れ子を飛ばし、SUB か END SUB に着いたらやめる。
+  // 途中に同じ深さの ELSE があれば、from は ELSE の後ろの ELSE / ELSEIF なので ?SYNTAX ERROR。
+  Machine.prototype.findBlockIf = function (from) {
+    var key = 'start:' + from.line + ':' + from.stmt;
+    if (Object.prototype.hasOwnProperty.call(this.blockMatches, key)) return this.blockMatches[key];
+    var depth = 0;
+    var line = from.line;
+    var stmt = from.stmt - 1;
+    var found = false;
+    search:
+    for (;;) {
+      var stmts = this.statementsForScan(line, BLOCK_WORDS);
+      if (stmt === null) stmt = stmts.length - 1;
+      for (; stmt >= 0; stmt--) {
+        var s = stmts[stmt];
+        if (isSubBoundary(s)) break search;
+        if (s.type === 'ENDIF') {
+          depth++;
+        } else if (isBlockIf(s)) {
+          if (depth === 0) {
+            found = true;
+            break search;
+          }
+          depth--;
+        } else if (s.type === 'ELSE' && s.block && depth === 0) {
+          throw new BasicError('SYNTAX');
+        }
+      }
+      if (line === 0) break;
+      line--;
+      stmt = null;
+    }
+    this.blockMatches[key] = found;
+    return found;
+  };
+
   // from（IF / ELSEIF / ELSE の位置）から、同じ深さの次の文を探し、その次の位置を返す。
   // mode が 'branch' なら ELSEIF・ELSE・END IF のどれか、'end' なら END IF だけを探す。
   // 間のブロック IF と END IF を数えて入れ子を飛ばす。SUB か END SUB に着いたら見つからなかったことにする
@@ -665,19 +720,28 @@
     var depth = 0;
     var line = from.line;
     var stmt = from.stmt + 1;
+    // ELSE の後ろに同じ深さの ELSE や ELSEIF があるのは誤り（?SYNTAX ERROR）
+    var seenElse = this.statementsAt(from.line)[from.stmt].type === 'ELSE';
     for (;;) {
       var stmts = this.statementsForScan(line, BLOCK_WORDS);
       for (; stmt < stmts.length; stmt++) {
         var s = stmts[stmt];
         var found = false;
-        if (s.type === 'IF' && s.block) {
+        if (isBlockIf(s)) {
           depth++;
         } else if (s.type === 'ENDIF') {
           if (depth === 0) found = true;
           else depth--;
         } else if (s.type === 'ELSEIF' || (s.type === 'ELSE' && s.block)) {
-          if (depth === 0 && mode === 'branch') found = true;
-        } else if (s.type === 'SUB' || s.type === 'ENDSUB') {
+          if (depth === 0) {
+            if (seenElse) {
+              this.pc = { line: line, stmt: stmt + 1 };
+              throw new BasicError('SYNTAX');
+            }
+            if (mode === 'branch') found = true;
+            if (s.type === 'ELSE') seenElse = true;
+          }
+        } else if (isSubBoundary(s)) {
           this.pc = { line: from.line, stmt: from.stmt + 1 };
           throw new BasicError('IF WITHOUT END IF');
         }

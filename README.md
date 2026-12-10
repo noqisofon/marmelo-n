@@ -69,11 +69,14 @@ RUN
   - `WHILE` と `WEND` の組は `IF` の中かどうかを見ずに数えるので、`IF … THEN WEND` のように `IF` の中に `WEND` を書かないでください（後ろの `WEND` が組を見つけられず `?WEND WITHOUT WHILE` になる）。ループを途中で次に進めたいときは `GOTO` で最後の `WEND` へ飛びます
 - 後期版の構文（QuickBASIC 風の形、BBC BASIC 風の変数）:
   - ブロック IF: `THEN` で行が終わる `IF` は、`ELSEIF 条件 THEN` / `ELSE` / `END IF` までの組になる。入れ子にでき、`ELSEIF` はいくつでも書ける。飛ばす側の行は実行しないので、壊れた行があってもエラーにならない（`IF` `ELSE` `SUB` が書かれた壊れた行を除く）。`?IF WITHOUT END IF`
-  - ブロックの `ELSE` は行の頭に書く（`IF` のない行の途中の `ELSE` は `?SYNTAX ERROR`）。`ELSE` と `ELSEIF … THEN` の後ろには `:` なしで文を続けられる
+  - ブロックの `ELSE` は行の頭に書く（`IF` のない行の途中の `ELSE` は `?SYNTAX ERROR`）。`ELSEIF` と `END IF` は行の途中にも書ける（`PRINT 1: END IF`）。`ELSE` と `ELSEIF … THEN` の後ろには `:` なしで文を続けられる
+  - 1 つのブロック IF に `ELSE` を 2 つ書いたり、`ELSE` の後に `ELSEIF` を書いたりすると、そこに来たとき `?SYNTAX ERROR`。組になるブロック IF のない `ELSE` / `ELSEIF`（1 行 IF の `ELSE` を次の行に書いたときなど）は `?ELSE WITHOUT IF`
   - 1 行 `IF` の後ろ（同じ行）にブロックの文（`THEN` で終わる `IF`、`ELSE`、`ELSEIF`、`END IF`、`SUB`、`END SUB`）は書けない。1 行 `IF` は行末まで効くので、組み立てが条件しだいで変わってしまうため
   - `SUB 名前(A, B$)` … `END SUB` で定義し、`CALL 名前(式, 式)` で呼ぶ（引数がなければ括弧は省略可）。上から流れてきた `SUB` は中身を飛ばす。1 行にまとめて `SUB F(X): PRINT X: END SUB` とも書ける
   - 引数は値渡しで、`SUB` の中だけの変数になる。ほかの変数は外と共有。`LOCAL A, B$` と書いた変数も `SUB` の中だけのもので、0 か空文字列から始まり、出るときに元の値に戻る（配列は共有のみ）
   - `EXIT SUB` で途中で抜ける。`SUB` の中の `FOR` `WHILE` や戻っていない `GOSUB` は抜けるときに捨てる。`SUB` は自分自身も呼べる（`GOSUB` と合わせて 1000 段まで）
+  - `SUB` から `GOTO` で外に出ないでください。`GOSUB` から `GOTO` で出たときと同じく、引数や `LOCAL` の変数が元に戻らず、呼び出しの枠も残ったままになる（繰り返すと `?OUT OF MEMORY`）
+  - `WHILE` … `WEND` とブロック IF は `SUB` をまたげない（`SUB` の外の `WHILE` と中の `WEND` は組にならない）
   - `RETURN` では `SUB` を抜けられない（`?RETURN WITHOUT GOSUB`）。`SUB` の外の `END SUB` `EXIT SUB` `LOCAL` は `?NOT IN SUB`
   - エラー: `?UNDEF'D SUB` `?ARGUMENT COUNT`（引数の数が違う）`?SUB WITHOUT END SUB`（`SUB` の中に `SUB` を書いたときも）`?END SUB WITHOUT SUB` `?DUPLICATE DEFINITION`
   - ブロック IF と `SUB` は直接モードでは使えない（`?ILLEGAL DIRECT`）。`CALL` は使える

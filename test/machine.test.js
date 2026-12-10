@@ -1188,3 +1188,41 @@ test('early-style programs with GOTO and GOSUB still run alongside SUBs', () => 
     '200 SUB SHOW(V): PRINT "N=";V: END SUB'
   ]), 'N=3\n');
 });
+
+// ---- レビューで見つかった壊れたプログラムの扱い ----
+
+test('two ELSEs, or ELSEIF after ELSE, in one block IF is a syntax error', () => {
+  const twoElses = (c) => [
+    '10 IF ' + c + ' THEN', '20 PRINT "A"', '30 ELSE', '40 PRINT "B"', '50 ELSE', '60 PRINT "C"', '70 END IF'
+  ];
+  assert.strictEqual(run(twoElses(0)), 'B\n?SYNTAX ERROR IN 50\n');
+  assert.strictEqual(run(twoElses(1)), 'A\n?SYNTAX ERROR IN 50\n');
+  const elseifAfterElse = (c) => [
+    '10 IF ' + c + ' THEN', '20 PRINT "A"', '30 ELSE', '40 PRINT "B"', '50 ELSEIF 1 THEN', '60 PRINT "C"', '70 END IF'
+  ];
+  assert.strictEqual(run(elseifAfterElse(0)), 'B\n?SYNTAX ERROR IN 50\n');
+  assert.strictEqual(run(elseifAfterElse(1)), 'A\n?SYNTAX ERROR IN 50\n');
+  // 入れ子の内側の ELSE は数えない
+  assert.strictEqual(run([
+    '10 IF 1 THEN', '20 IF 0 THEN', '30 ELSE', '40 PRINT "IN"', '50 END IF', '60 ELSE', '70 PRINT "NO"', '80 END IF'
+  ]), 'IN\n');
+});
+
+test('ELSE written on the line after a one-line IF is ELSE WITHOUT IF', () => {
+  assert.strictEqual(run(['10 IF 1 THEN PRINT 1', '20 ELSE PRINT 2']), '1\n?ELSE WITHOUT IF ERROR IN 20\n');
+  assert.strictEqual(run(['10 PRINT 1', '20 ELSEIF 1 THEN', '30 END IF']), '1\n?ELSE WITHOUT IF ERROR IN 20\n');
+  // 前の閉じたブロック IF とは組にならない
+  assert.strictEqual(run(['10 IF 1 THEN', '20 END IF', '30 ELSE', '40 END IF']), '?ELSE WITHOUT IF ERROR IN 30\n');
+  // SUB の外の IF とも組にならない
+  assert.strictEqual(run(['10 IF 1 THEN', '20 CALL F', '30 END IF', '40 END', '50 SUB F', '60 ELSE', '70 END SUB']),
+    '?ELSE WITHOUT IF ERROR IN 60\n');
+});
+
+test('WHILE and WEND do not pair across SUB boundaries', () => {
+  assert.strictEqual(run(['10 WHILE 0', '20 PRINT "IN"', '30 END', '100 SUB F', '110 WEND', '120 END SUB']),
+    '?WHILE WITHOUT WEND ERROR IN 10\n');
+  assert.strictEqual(run(['10 WHILE 1', '20 CALL F', '30 END', '100 SUB F', '110 WEND', '120 END SUB']),
+    '?WEND WITHOUT WHILE ERROR IN 110\n');
+  // SUB の中で閉じた WHILE は普通に動く
+  assert.strictEqual(run(['10 CALL F: END', '20 SUB F: I=0: WHILE I<3: PRINT I;: I=I+1: WEND: PRINT: END SUB']), '012\n');
+});
