@@ -47,7 +47,10 @@ body {
 #screen {
   position: relative;
   margin: 0;
-  width: 40ch;
+  /* 1 文字ぶん 1ch + .2em にして、40 桁 × 24 行が 4:3（32em × 24em）になるようにする。
+     HGR の 280×192 も本物のモニターと同じく 4:3 に引き伸ばされる。 */
+  width: calc(40ch + 8em);
+  letter-spacing: 0.2em;
   height: 24em;
   line-height: 1em;
   font-size: clamp(10px, 3.2vmin, 28px);
