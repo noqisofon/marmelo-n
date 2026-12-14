@@ -8,13 +8,17 @@
 </head>
 <body>
   <div id="monitor">
-    <pre id="screen" aria-live="polite"></pre>
+    <div id="display">
+      <canvas id="hgr" width="280" height="192"></canvas>
+      <pre id="screen" aria-live="polite"></pre>
+    </div>
     <div id="power-hint">クリックかキーで電源 ON</div>
   </div>
   <script src="js/basic/errors.js"></script>
   <script src="js/basic/lexer.js"></script>
   <script src="js/basic/parser.js"></script>
   <script src="js/basic/machine.js"></script>
+  <script src="js/video.js"></script>
   <script src="js/disk.js"></script>
   <script src="disk/clay.js"></script>
   <script src="js/boot.js"></script>

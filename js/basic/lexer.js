@@ -16,7 +16,8 @@
     'INPUT', 'END', 'REM', 'LIST', 'RUN', 'NEW', 'AND', 'OR', 'NOT',
     'GOSUB', 'RETURN', 'DIM', 'ON', 'ELSE', 'WHILE', 'WEND',
     'ELSEIF', 'SUB', 'CALL', 'LOCAL', 'EXIT',
-    'DATA', 'READ', 'RESTORE', 'HOME', 'GET', 'CATALOG', 'LOAD'
+    'DATA', 'READ', 'RESTORE', 'HOME', 'GET', 'CATALOG', 'LOAD',
+    'TEXT', 'HGR', 'HCOLOR', 'HPLOT', 'SHOW'
   ];
   var KEYWORD_SET = {};
   KEYWORDS.forEach(function (k) { KEYWORD_SET[k] = true; });

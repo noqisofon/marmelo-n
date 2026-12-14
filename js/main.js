@@ -10,6 +10,12 @@
   var STEPS_PER_FRAME = 2000; // 1 フレームで実行する文の数
 
   var screenEl = document.getElementById('screen');
+  var displayEl = document.getElementById('display');
+  var hgrCanvas = document.getElementById('hgr');
+  var hgrContext = hgrCanvas.getContext('2d');
+  var hgrImage = hgrContext.createImageData(280, 192);
+  var video = new root.Marmelo.Video();
+  var drawnVersion = -1;
   var lines = [];   // 確定した行
   var current = ''; // カーソルのある行（途中まで書かれている）
   var input = '';
@@ -20,7 +26,8 @@
     write: write,
     bell: root.Marmelo.Beep.bell,
     home: home,
-    disk: root.Marmelo.Disk
+    disk: root.Marmelo.Disk,
+    video: video
   });
 
   // ---- 画面 ----
@@ -55,7 +62,40 @@
     for (var i = 0; i < tail.length; i += COLS) view.push(tail.slice(i, i + COLS));
     if (tail.length % COLS === 0) view.push('');
     if (view.length > ROWS) view = view.slice(view.length - ROWS);
+    if (video.mixed) {
+      // 混合モードでは下 4 行だけが見える。カーソルのある行が見えるよう、最後の 4 行をそこに出す。
+      var shown = view.slice(-root.Marmelo.Video.MIXED_ROWS);
+      view = [];
+      while (view.length + shown.length < ROWS) view.push('');
+      view = view.concat(shown);
+    }
     screenEl.textContent = view.join('\n');
+    renderVideo();
+  }
+
+  // ---- グラフィック ----
+  // 色にじみのシェーダーを足すときは、ここを video の状態から描く別の描き方に差し替える。
+
+  var HGR_RGB = root.Marmelo.Video.HGR_PALETTE.map(function (hex) {
+    return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  });
+
+  function renderVideo() {
+    if (video.version === drawnVersion) return;
+    drawnVersion = video.version;
+    displayEl.classList.toggle('show-hgr', video.layers.HGR);
+    displayEl.classList.toggle('hide-text', !video.layers.TEXT);
+    displayEl.classList.toggle('mixed', video.mixed);
+    if (!video.layers.HGR) return;
+    var data = hgrImage.data;
+    for (var i = 0; i < video.hgr.length; i++) {
+      var rgb = HGR_RGB[video.hgr[i]];
+      data[i * 4] = rgb[0];
+      data[i * 4 + 1] = rgb[1];
+      data[i * 4 + 2] = rgb[2];
+      data[i * 4 + 3] = 255;
+    }
+    hgrContext.putImageData(hgrImage, 0, 0);
   }
 
   function showPrompt() {
