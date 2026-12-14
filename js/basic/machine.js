@@ -213,8 +213,15 @@
     if (this.state === 'ready') return;
     this.newlineIfNeeded();
     var line = this.currentLineNumber();
+    this.revealText();
     this.print('BREAK' + (line !== null ? ' IN ' + line : '') + '\n');
     this.stop();
+  };
+
+  // エラー・BREAK・INPUT 待ちのときは、SHOW HGR などで TEXT が隠れていても出す（何が起きたか見えるように）。
+  // 正常に終わったときや GET 待ちは SHOW の指定のまま（絵だけを見せられるように）。
+  Machine.prototype.revealText = function () {
+    if (this.video) this.video.revealText();
   };
 
   Machine.prototype.stop = function () {
@@ -231,6 +238,7 @@
     if (!(e instanceof BasicError)) throw e;
     this.newlineIfNeeded();
     var line = e.line !== undefined ? e.line : this.state === 'ready' ? null : this.currentLineNumber();
+    this.revealText();
     this.print(e.message + (line !== null ? ' IN ' + line : '') + '\n');
     this.stop();
   };
@@ -1013,6 +1021,7 @@
   };
 
   Machine.prototype.promptForInput = function (prompt) {
+    this.revealText();
     this.print(prompt);
     this.state = 'input';
   };

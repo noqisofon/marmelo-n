@@ -113,15 +113,7 @@
       root.requestAnimationFrame(pump);
     } else {
       running = false;
-      if (machine.state === 'ready') {
-        // SHOW HGR などで TEXT が隠れたまま止まると、エラーもプロンプトも見えない。
-        // プロンプトに戻るときは TEXT を重ねて出す（絵はそのまま残る）。
-        if (!video.layers.TEXT) {
-          var names = root.Marmelo.Video.LAYERS.filter(function (name) { return video.layers[name]; });
-          video.show(names.concat('TEXT'));
-        }
-        showPrompt();
-      }
+      if (machine.state === 'ready') showPrompt();
     }
     render();
   }

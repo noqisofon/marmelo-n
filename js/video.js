@@ -47,6 +47,7 @@
     this.layers = { HGR: false, GR: false, TEXT: true };
     this.mixed = false;
     this.color = 3;
+    this.penColor = 3; // 最後に打った点の色。HPLOT TO の線はこの色で引く（Applesoft と同じ）
     this.penX = 0;
     this.penY = 0;
     this.version = 0;
@@ -80,12 +81,21 @@
     this.changed();
   };
 
+  // TEXT が隠れていたら、ほかのレイヤーはそのままで TEXT を重ねる。
+  Video.prototype.revealText = function () {
+    if (this.layers.TEXT) return;
+    this.layers.TEXT = true;
+    this.mixed = false;
+    this.changed();
+  };
+
   Video.prototype.setColor = function (c) {
     this.color = c;
   };
 
   // HPLOT x,y: 点を打ち、そこをペンの位置にする。
   Video.prototype.plot = function (x, y) {
+    this.penColor = this.color;
     this.hgr[y * HGR_WIDTH + x] = this.color;
     this.penX = x;
     this.penY = y;
@@ -93,6 +103,7 @@
   };
 
   // HPLOT TO x,y: ペンの位置から線を引く（両端を含む）。
+  // 色は今の HCOLOR ではなく、最後に打った点の色（Applesoft のリファレンスマニュアルのとおり）。
   Video.prototype.lineTo = function (x, y) {
     var x0 = this.penX;
     var y0 = this.penY;
@@ -102,7 +113,7 @@
     var sy = y0 < y ? 1 : -1;
     var err = dx + dy;
     for (;;) {
-      this.hgr[y0 * HGR_WIDTH + x0] = this.color;
+      this.hgr[y0 * HGR_WIDTH + x0] = this.penColor;
       if (x0 === x && y0 === y) break;
       var e2 = 2 * err;
       if (e2 >= dy) { err += dy; x0 += sx; }

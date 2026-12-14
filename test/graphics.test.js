@@ -95,13 +95,25 @@ test('HPLOT chains TO and HPLOT TO continues from the last point', () => {
   const { video } = runVideo([
     '10 HGR',
     '20 HPLOT 0,0 TO 3,0 TO 3,3',
-    '30 HCOLOR=6: HPLOT TO 0,3'
+    '30 HPLOT TO 0,3'
   ]);
   assert.strictEqual(video.pixel(3, 0), 3);
   assert.strictEqual(video.pixel(3, 2), 3);
-  assert.strictEqual(video.pixel(3, 3), 6); // 2 本目の線は 3,3 から引く
-  assert.strictEqual(video.pixel(0, 3), 6);
+  assert.strictEqual(video.pixel(1, 3), 3); // 2 本目の線は 3,3 から引く
+  assert.strictEqual(video.pixel(0, 3), 3);
   assert.strictEqual(video.pixel(0, 1), 0);
+});
+
+test('HPLOT TO uses the colour of the last plotted point, not the current HCOLOR (Applesoft)', () => {
+  const { video } = runVideo([
+    '10 HGR: HCOLOR=1: HPLOT 0,0',
+    '20 HCOLOR=2: HPLOT TO 5,0',
+    '30 HPLOT 0,1 TO 5,1',
+    '40 HCOLOR=6: HPLOT TO 5,5'
+  ]);
+  assert.strictEqual(video.pixel(5, 0), 1);
+  assert.strictEqual(video.pixel(3, 1), 2);
+  assert.strictEqual(video.pixel(5, 5), 2);
 });
 
 test('HCOLOR=0 erases', () => {
@@ -168,4 +180,39 @@ test('a wireframe corridor: HGR walls under a TEXT status line', () => {
 test('TEXT, HGR, HCOLOR, HPLOT and SHOW are keywords', () => {
   assert.match(run(['10 TEXT=1']), /\?SYNTAX ERROR IN 10/);
   assert.match(run(['10 SHOW=1']), /\?SYNTAX ERROR IN 10/);
+});
+
+// ---- TEXT が隠れているときの見え方 ----
+
+test('errors, BREAK and INPUT bring back TEXT over SHOW HGR; the picture stays', () => {
+  const err = runVideo(['10 SHOW HGR', '20 HPLOT 0,999']).video;
+  assert.deepStrictEqual(err.layers, { HGR: true, GR: false, TEXT: true });
+
+  const video = new Video();
+  const { machine } = session(['10 SHOW HGR', '20 INPUT A', 'RUN'], { video });
+  assert.strictEqual(machine.state, 'input');
+  assert.deepStrictEqual(video.layers, { HGR: true, GR: false, TEXT: true });
+
+  const v2 = new Video();
+  const s2 = session(['10 SHOW HGR', '20 GOTO 20', 'RUN'], { video: v2, maxSteps: 1000 });
+  assert.strictEqual(v2.layers.TEXT, false);
+  s2.machine.interrupt();
+  assert.strictEqual(v2.layers.TEXT, true);
+});
+
+test('normal end, direct SHOW HGR and GET keep the picture alone', () => {
+  assert.strictEqual(directVideo(['SHOW HGR']).video.layers.TEXT, false);
+  assert.strictEqual(runVideo(['10 SHOW HGR', '20 END']).video.layers.TEXT, false);
+  const video = new Video();
+  const { machine } = session(['10 SHOW HGR', '20 GET K$', 'RUN'], { video });
+  assert.strictEqual(machine.state, 'key');
+  assert.strictEqual(video.layers.TEXT, false);
+});
+
+test('revealing TEXT ends mixed mode bookkeeping but keeps HGR', () => {
+  const v = new Video();
+  v.show(['HGR']);
+  v.revealText();
+  assert.deepStrictEqual(v.layers, { HGR: true, GR: false, TEXT: true });
+  assert.strictEqual(v.mixed, false);
 });
